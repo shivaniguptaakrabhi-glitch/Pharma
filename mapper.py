@@ -18,8 +18,17 @@ async def main():
     print(f"Found {len(results)} URLs")
     print(Counter(r["source"] for r in results))   
 
-    with open("1mg_urls.txt", "w") as f:
+    drug_count = 0
+
+    with open("drug_urls.txt", "w", encoding="utf-8") as f:
         for r in results:
-            f.write(r["url"] + "\n")
+            url = r["url"]
+
+            # Keep only drug pages
+            if "/drugs/" in url:
+                f.write(url + "\n")
+                drug_count += 1
+
+    print(f"Drug URLs saved: {drug_count}")
 
 asyncio.run(main())
