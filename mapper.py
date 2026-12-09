@@ -18,7 +18,7 @@ async def main():
     print(f"Found {len(results)} URLs")
     print(Counter(r["source"] for r in results))   
 
-    with open("1mg_urls.txt", "w") as f:
+    with open("1mg_urls.txt", "w", encoding="utf-8") as f:
         for r in results:
             f.write(r["url"] + "\n")
 

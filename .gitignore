@@ -1,0 +1,7 @@
+__pycache__/
+*.py[cod]
+output/
+*.sqlite
+.venv/
+venv/
+.env
