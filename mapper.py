@@ -1,4 +1,3 @@
-
 import asyncio
 from collections import Counter
 from crawl4ai import DomainMapperConfig, DomainMapper
@@ -9,7 +8,7 @@ async def main():
             "1mg.com",                      
             config=DomainMapperConfig(
                 source="sitemap+cc+wayback+robots+feed+homepage",
-                max_urls=5000,              
+                max_urls=-1,            
                 concurrency=10,             
                 extract_head=False, 
                 source_timeout=1800        
