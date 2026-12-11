@@ -1,0 +1,377 @@
+2026-12-11 11:26:52,670 1mg_drug_1006561 download_failed: HTTPSConnectionPool(host='onemg.gumlet.io', port=443): Max retries exceeded with url: /a_ignore,c_fit,q_auto,f_auto/95bb2ed184d44cc2910bd65b1598c47e.jpg (Caused by NameResolutionError("HTTPSConnection(host='onemg.gumlet.io', port=443): Failed to resolve 'onemg.gumlet.io' ([Errno 11001] getaddrinfo failed)"))
+2026-12-11 11:58:34,010 1mg_drug_1040724 no_image_found
+2026-12-11 12:03:24,694 1mg_drug_1044645 no_image_found
+2026-12-11 12:03:25,382 1mg_drug_1044627 no_image_found
+2026-12-11 12:03:33,841 1mg_drug_1045405 no_image_found
+2026-12-11 12:04:54,242 1mg_drug_1046145 no_image_found
+2026-12-11 12:18:11,521 1mg_drug_1044645 no_image_found
+2026-12-11 12:18:11,565 1mg_drug_1052480 no_image_found
+2026-12-11 12:18:11,578 1mg_drug_1046145 no_image_found
+2026-12-11 12:18:11,616 1mg_drug_1050599 no_image_found
+2026-12-11 12:18:11,776 1mg_drug_1044627 no_image_found
+2026-12-11 12:18:11,808 1mg_drug_1045405 no_image_found
+2026-12-11 12:18:11,889 1mg_drug_1040724 no_image_found
+2026-12-11 12:23:04,516 1mg_drug_1052480 no_image_found
+2026-12-11 12:23:04,805 1mg_drug_1050599 no_image_found
+2026-12-11 12:23:04,932 1mg_drug_1046145 no_image_found
+2026-12-11 12:23:04,984 1mg_drug_1045405 no_image_found
+2026-12-11 12:23:05,094 1mg_drug_1040724 no_image_found
+2026-12-11 12:23:05,413 1mg_drug_1044627 no_image_found
+2026-12-11 12:23:05,448 1mg_drug_1044645 no_image_found
+2026-12-11 12:24:17,008 1mg_drug_1056533 no_image_found
+2026-12-11 12:24:58,365 1mg_drug_1057152 no_image_found
+2026-12-11 12:27:54,024 1mg_drug_1061120 no_image_found
+2026-12-11 12:28:16,022 1mg_drug_1061618 no_image_found
+2026-12-11 12:33:02,507 1mg_drug_1066642 no_image_found
+2026-12-11 12:33:19,370 1mg_drug_1067664 no_image_found
+2026-12-11 12:38:03,135 1mg_drug_1044645 no_image_found
+2026-12-11 12:38:03,307 1mg_drug_1044627 no_image_found
+2026-12-11 12:38:03,315 1mg_drug_1056533 no_image_found
+2026-12-11 12:38:03,317 1mg_drug_1045405 no_image_found
+2026-12-11 12:38:03,434 1mg_drug_1052480 no_image_found
+2026-12-11 12:38:03,451 1mg_drug_1040724 no_image_found
+2026-12-11 12:38:03,451 1mg_drug_1050599 no_image_found
+2026-12-11 12:38:03,548 1mg_drug_1046145 no_image_found
+2026-12-11 12:38:03,824 1mg_drug_1057152 no_image_found
+2026-12-11 12:38:04,269 1mg_drug_1061618 no_image_found
+2026-12-11 12:38:04,271 1mg_drug_1061120 no_image_found
+2026-12-11 12:38:04,338 1mg_drug_1066642 no_image_found
+2026-12-11 12:38:04,338 1mg_drug_1067664 no_image_found
+2026-12-11 12:49:17,841 1mg_drug_1052480 no_image_found
+2026-12-11 12:49:17,841 1mg_drug_1040724 no_image_found
+2026-12-11 12:49:18,096 1mg_drug_1050599 no_image_found
+2026-12-11 12:49:18,277 1mg_drug_1046145 no_image_found
+2026-12-11 12:49:19,023 1mg_drug_1056533 no_image_found
+2026-12-11 12:49:19,023 1mg_drug_1045405 no_image_found
+2026-12-11 12:49:19,198 1mg_drug_1044627 no_image_found
+2026-12-11 12:49:19,289 1mg_drug_1057152 no_image_found
+2026-12-11 12:49:19,493 1mg_drug_1061120 no_image_found
+2026-12-11 12:49:19,653 1mg_drug_1066642 no_image_found
+2026-12-11 12:49:20,269 1mg_drug_1044645 no_image_found
+2026-12-11 12:49:20,418 1mg_drug_1061618 no_image_found
+2026-12-11 12:49:24,308 1mg_drug_1067664 no_image_found
+2026-12-11 13:08:08,008 1mg_drug_1040724 no_image_found
+2026-12-11 13:08:08,008 1mg_drug_1052480 no_image_found
+2026-12-11 13:08:08,008 1mg_drug_1050599 no_image_found
+2026-12-11 13:08:08,159 1mg_drug_1046145 no_image_found
+2026-12-11 13:08:08,247 1mg_drug_1056533 no_image_found
+2026-12-11 13:08:08,260 1mg_drug_1044627 no_image_found
+2026-12-11 13:08:08,516 1mg_drug_1045405 no_image_found
+2026-12-11 13:08:08,625 1mg_drug_1044645 no_image_found
+2026-12-11 13:08:09,151 1mg_drug_1061618 no_image_found
+2026-12-11 13:08:09,405 1mg_drug_1061120 no_image_found
+2026-12-11 13:08:09,442 1mg_drug_1066642 no_image_found
+2026-12-11 13:08:09,643 1mg_drug_1057152 no_image_found
+2026-12-11 13:08:10,061 1mg_drug_1067664 no_image_found
+2026-12-11 13:29:00,501 1mg_drug_1046145 no_image_found
+2026-12-11 13:29:00,918 1mg_drug_1056533 no_image_found
+2026-12-11 13:29:00,984 1mg_drug_1045405 no_image_found
+2026-12-11 13:29:01,035 1mg_drug_1040724 no_image_found
+2026-12-11 13:29:01,080 1mg_drug_1052480 no_image_found
+2026-12-11 13:29:01,096 1mg_drug_1050599 no_image_found
+2026-12-11 13:29:01,402 1mg_drug_1044645 no_image_found
+2026-12-11 13:29:02,844 1mg_drug_1057152 no_image_found
+2026-12-11 13:29:03,560 1mg_drug_1061618 no_image_found
+2026-12-11 13:29:03,760 1mg_drug_1061120 no_image_found
+2026-12-11 13:29:03,781 1mg_drug_1066642 no_image_found
+2026-12-11 13:29:04,010 1mg_drug_1067664 no_image_found
+2026-12-11 13:29:06,909 1mg_drug_1044627 no_image_found
+2026-12-11 14:23:10,932 1mg_drug_1117543 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1117543.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:23:25,544 1mg_drug_1117750 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1117750.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:23:56,781 1mg_drug_1117547 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1117547.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:24:03,858 1mg_drug_1117545 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1117545.jpg".
+2026-12-11 14:25:11,340 1mg_drug_1117809 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1117809.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:25:28,144 1mg_drug_1117734 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1117734.png".
+2026-12-11 14:25:28,978 1mg_drug_1117729 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1117729.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:25:36,437 1mg_drug_1117777 failed: An error occurred (InternalError) when calling the PutObject operation (reached max retries: 3): We encountered an internal error. Please try again.
+2026-12-11 14:25:45,018 1mg_drug_1117814 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1117814.png EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:28:22,912 1mg_drug_1117899 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1117899.jpg".
+2026-12-11 14:28:46,000 1mg_drug_1117869 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1117869.png".
+2026-12-11 14:28:57,396 1mg_drug_1117913 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1117913.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:29:00,440 1mg_drug_1117905 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1117905.jpg".
+2026-12-11 14:29:06,570 1mg_drug_1117903 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1117903.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:29:17,649 1mg_drug_1117921 failed: An error occurred (InternalError) when calling the PutObject operation: We encountered an internal error. Please try again.
+2026-12-11 14:29:24,827 1mg_drug_1117880 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1117880.jpg".
+2026-12-11 14:31:17,040 1mg_drug_1040724 no_image_found
+2026-12-11 14:31:17,053 1mg_drug_1046145 no_image_found
+2026-12-11 14:31:17,207 1mg_drug_1052480 no_image_found
+2026-12-11 14:31:17,284 1mg_drug_1050599 no_image_found
+2026-12-11 14:31:17,304 1mg_drug_1056533 no_image_found
+2026-12-11 14:31:17,505 1mg_drug_1045405 no_image_found
+2026-12-11 14:31:17,627 1mg_drug_1044627 no_image_found
+2026-12-11 14:31:17,721 1mg_drug_1044645 no_image_found
+2026-12-11 14:31:18,615 1mg_drug_1061618 no_image_found
+2026-12-11 14:31:18,706 1mg_drug_1057152 no_image_found
+2026-12-11 14:31:18,777 1mg_drug_1061120 no_image_found
+2026-12-11 14:31:19,007 1mg_drug_1066642 no_image_found
+2026-12-11 14:31:19,409 1mg_drug_1067664 no_image_found
+2026-12-11 14:38:19,307 1mg_drug_1119648 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1119648.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:38:33,572 1mg_drug_1119990 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1119990.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:39:12,906 1mg_drug_1119589 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1119589.jpg".
+2026-12-11 14:39:27,979 1mg_drug_1120005 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120005.jpg".
+2026-12-11 14:39:37,840 1mg_drug_1119421 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1119421.png EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:41:12,074 1mg_drug_1119895 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1119895.jpg".
+2026-12-11 14:41:48,132 1mg_drug_1120024 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120024.png EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:41:48,227 1mg_drug_1120021 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120021.png EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:41:48,379 1mg_drug_1120026 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120026.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:41:51,359 1mg_drug_1120020 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120020.png".
+2026-12-11 14:41:54,464 1mg_drug_1120214 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120214.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:42:25,210 1mg_drug_1120252 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120252.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:42:27,627 1mg_drug_1120266 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120266.png EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:42:29,410 1mg_drug_1120025 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120025.jpg".
+2026-12-11 14:42:29,703 1mg_drug_1120233 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120233.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:42:44,947 1mg_drug_1120208 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120208.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:42:53,467 1mg_drug_1120244 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120244.jpg".
+2026-12-11 14:42:54,922 1mg_drug_1120236 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120236.jpg".
+2026-12-11 14:43:00,885 1mg_drug_1120018 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120018.jpg".
+2026-12-11 14:43:12,627 1mg_drug_1120372 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120372.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:43:17,026 1mg_drug_1120317 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120317.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:43:22,257 1mg_drug_1120429 download_failed: HTTPSConnectionPool(host='onemg.gumlet.io', port=443): Read timed out. (read timeout=20)
+2026-12-11 14:43:41,044 1mg_drug_1120461 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120461.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:43:45,792 1mg_drug_1120273 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120273.png EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:43:52,378 1mg_drug_1120378 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120378.jpg".
+2026-12-11 14:43:56,538 1mg_drug_1120430 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120430.jpg".
+2026-12-11 14:44:01,068 1mg_drug_1120462 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120462.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:44:05,158 1mg_drug_1120466 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120466.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:44:16,635 1mg_drug_1120271 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120271.jpg".
+2026-12-11 14:44:23,278 1mg_drug_1120436 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120436.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:44:25,421 1mg_drug_1120527 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120527.png [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1010)
+2026-12-11 14:44:25,932 1mg_drug_1120498 download_failed: HTTPSConnectionPool(host='onemg.gumlet.io', port=443): Read timed out. (read timeout=20)
+2026-12-11 14:44:29,630 1mg_drug_1120522 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120522.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:44:36,514 1mg_drug_1120442 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120442.png".
+2026-12-11 14:44:42,203 1mg_drug_1120471 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120471.png EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:44:44,024 1mg_drug_1120557 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120557.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:44:45,400 1mg_drug_1120465 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120465.jpg".
+2026-12-11 14:45:23,243 1mg_drug_1120655 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120655.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:45:26,606 1mg_drug_1120650 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120650.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:45:45,888 1mg_drug_1120678 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120678.jpg".
+2026-12-11 14:45:46,431 1mg_drug_1120529 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120529.png".
+2026-12-11 14:45:48,425 1mg_drug_1120679 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120679.jpg".
+2026-12-11 14:46:13,209 1mg_drug_1120705 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120705.png EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:46:14,489 1mg_drug_1120690 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120690.png EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:46:17,473 1mg_drug_1120698 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120698.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:46:22,829 1mg_drug_1120710 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120710.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:46:24,883 1mg_drug_1120753 download_failed: HTTPSConnectionPool(host='onemg.gumlet.io', port=443): Max retries exceeded with url: /a_ignore,c_fit,q_auto,f_auto/ab276d464060480eb0124cd7882ccd1e.jpg (Caused by NameResolutionError("HTTPSConnection(host='onemg.gumlet.io', port=443): Failed to resolve 'onemg.gumlet.io' ([Errno 11001] getaddrinfo failed)"))
+2026-12-11 14:46:36,537 1mg_drug_1120877 download_failed: HTTPSConnectionPool(host='onemg.gumlet.io', port=443): Max retries exceeded with url: /a_ignore,c_fit,q_auto,f_auto/537131bea4684b69b9e1b49402f6e798.jpg (Caused by NameResolutionError("HTTPSConnection(host='onemg.gumlet.io', port=443): Failed to resolve 'onemg.gumlet.io' ([Errno 11001] getaddrinfo failed)"))
+2026-12-11 14:46:39,715 1mg_drug_1120703 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120703.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:46:48,203 1mg_drug_1120893 download_failed: HTTPSConnectionPool(host='onemg.gumlet.io', port=443): Max retries exceeded with url: /a_ignore,c_fit,q_auto,f_auto/291142735252492d9b7fd5b5da79c8a0.jpg (Caused by NameResolutionError("HTTPSConnection(host='onemg.gumlet.io', port=443): Failed to resolve 'onemg.gumlet.io' ([Errno 11001] getaddrinfo failed)"))
+2026-12-11 14:46:48,203 1mg_drug_1120896 download_failed: HTTPSConnectionPool(host='onemg.gumlet.io', port=443): Max retries exceeded with url: /a_ignore,c_fit,q_auto,f_auto/232af791bd9e49c5b3ddbd01a33772be.jpg (Caused by NameResolutionError("HTTPSConnection(host='onemg.gumlet.io', port=443): Failed to resolve 'onemg.gumlet.io' ([Errno 11001] getaddrinfo failed)"))
+2026-12-11 14:46:52,686 1mg_drug_1120708 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120708.png".
+2026-12-11 14:47:01,489 1mg_drug_1120672 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120672.png EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:47:12,586 1mg_drug_1120990 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120990.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:47:16,447 1mg_drug_1120827 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120827.png".
+2026-12-11 14:47:20,043 1mg_drug_1120846 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120846.jpg".
+2026-12-11 14:47:22,874 1mg_drug_1121005 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121005.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:47:24,528 1mg_drug_1120872 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120872.jpg".
+2026-12-11 14:47:32,207 1mg_drug_1121017 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121017.jpg [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1010)
+2026-12-11 14:47:43,101 1mg_drug_1120949 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120949.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:47:43,553 1mg_drug_1120740 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120740.png EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:47:46,724 1mg_drug_1120945 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120945.png EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:48:09,433 1mg_drug_1121058 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121058.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:48:09,609 1mg_drug_1121094 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121094.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:48:13,756 1mg_drug_1121009 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121009.png EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:48:26,541 1mg_drug_1121032 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121032.jpg".
+2026-12-11 14:48:29,484 1mg_drug_1121109 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121109.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:48:39,924 1mg_drug_1121108 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121108.png EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:48:51,037 1mg_drug_1121114 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121114.png [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1010)
+2026-12-11 14:49:04,502 1mg_drug_1121088 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121088.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:49:05,319 1mg_drug_1121154 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121154.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:49:08,791 1mg_drug_1121022 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121022.png EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:49:21,701 1mg_drug_1121100 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121100.png".
+2026-12-11 14:49:24,902 1mg_drug_1121287 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121287.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:49:26,515 1mg_drug_1121268 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121268.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:49:28,684 1mg_drug_1121111 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121111.jpg".
+2026-12-11 14:49:42,036 1mg_drug_1121091 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121091.png".
+2026-12-11 14:49:50,873 1mg_drug_1121330 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121330.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:49:54,214 1mg_drug_1121246 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121246.jpg".
+2026-12-11 14:49:55,955 1mg_drug_1121325 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121325.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:50:14,308 1mg_drug_1121335 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121335.png EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:50:22,426 1mg_drug_1121392 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121392.png EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:50:24,045 1mg_drug_1121326 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121326.jpg".
+2026-12-11 14:50:25,978 1mg_drug_1121408 download_failed: HTTPSConnectionPool(host='onemg.gumlet.io', port=443): Max retries exceeded with url: /a_ignore,c_fit,q_auto,f_auto/ca01b01bea4647f180f0f51f441d5eba.jpg (Caused by NameResolutionError("HTTPSConnection(host='onemg.gumlet.io', port=443): Failed to resolve 'onemg.gumlet.io' ([Errno 11001] getaddrinfo failed)"))
+2026-12-11 14:50:27,871 1mg_drug_1121332 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121332.png EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:50:28,273 1mg_drug_1121373 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121373.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:50:37,690 1mg_drug_1121363 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121363.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:50:42,003 1mg_drug_1121371 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121371.png EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:51:05,969 1mg_drug_1121412 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121412.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:51:10,191 1mg_drug_1121510 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121510.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:51:21,011 1mg_drug_1121439 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121439.png EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:51:21,864 1mg_drug_1121542 download_failed: HTTPSConnectionPool(host='onemg.gumlet.io', port=443): Max retries exceeded with url: /a_ignore,c_fit,q_auto,f_auto/7a2a85b4ffdf4442bf333b3c535d0596.jpg (Caused by NameResolutionError("HTTPSConnection(host='onemg.gumlet.io', port=443): Failed to resolve 'onemg.gumlet.io' ([Errno 11001] getaddrinfo failed)"))
+2026-12-11 14:51:23,890 1mg_drug_1121493 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121493.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:51:36,084 1mg_drug_1121024 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121024.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:51:43,129 1mg_drug_1121466 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121466.png".
+2026-12-11 14:51:52,280 1mg_drug_1121457 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121457.png".
+2026-12-11 14:51:54,045 1mg_drug_1121522 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121522.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:51:54,732 1mg_drug_1121771 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121771.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:51:59,995 1mg_drug_1121845 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121845.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:52:15,704 1mg_drug_1121923 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121923.jpg [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1010)
+2026-12-11 14:52:16,457 1mg_drug_1121449 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121449.jpg".
+2026-12-11 14:52:26,502 1mg_drug_1121812 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121812.jpg".
+2026-12-11 14:52:36,718 1mg_drug_1121920 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121920.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:52:55,594 1mg_drug_1121894 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121894.jpg".
+2026-12-11 14:52:56,368 1mg_drug_1122000 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1122000.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:53:00,684 1mg_drug_1121979 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121979.png EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:53:16,697 1mg_drug_1121908 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121908.jpg".
+2026-12-11 14:53:30,524 1mg_drug_1122011 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1122011.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:53:31,941 1mg_drug_1121975 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121975.png".
+2026-12-11 14:53:56,956 1mg_drug_1122005 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1122005.png EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:54:03,516 1mg_drug_1121681 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121681.jpg".
+2026-12-11 14:54:03,695 1mg_drug_1122020 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1122020.jpg".
+2026-12-11 14:54:11,342 1mg_drug_1122022 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1122022.png".
+2026-12-11 14:54:12,855 1mg_drug_1122207 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1122207.jpg [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1010)
+2026-12-11 14:54:14,473 1mg_drug_1122148 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1122148.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:54:23,362 1mg_drug_1121987 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121987.png".
+2026-12-11 14:54:31,227 1mg_drug_1122023 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1122023.png".
+2026-12-11 14:54:58,439 1mg_drug_1122224 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1122224.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:54:59,010 1mg_drug_1122170 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1122170.png EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:55:01,282 1mg_drug_1122210 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1122210.png EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:55:04,126 1mg_drug_1122250 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1122250.png EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:55:05,620 1mg_drug_1122213 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1122213.jpg".
+2026-12-11 14:55:13,782 1mg_drug_1122215 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1122215.jpg".
+2026-12-11 14:55:24,848 1mg_drug_1122380 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1122380.png EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:55:29,728 1mg_drug_1122390 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1122390.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:55:29,948 1mg_drug_1122279 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1122279.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:55:30,158 1mg_drug_1122230 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1122230.png EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:55:37,693 1mg_drug_1122384 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1122384.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:55:46,440 1mg_drug_1122526 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1122526.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:55:49,655 1mg_drug_1122542 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1122542.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:55:57,655 1mg_drug_1122480 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1122480.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:56:06,586 1mg_drug_1122363 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1122363.jpg".
+2026-12-11 14:56:07,919 1mg_drug_1122440 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1122440.jpg".
+2026-12-11 14:56:13,957 1mg_drug_1122557 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1122557.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:56:19,434 1mg_drug_1122555 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1122555.png EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:56:20,256 1mg_drug_1122571 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1122571.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 14:56:22,173 1mg_drug_1122573 failed: SSL validation failed for https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1122573.jpg EOF occurred in violation of protocol (_ssl.c:2427)
+2026-12-11 15:02:18,161 1mg_drug_1052480 download_failed: HTTPSConnectionPool(host='onemg.gumlet.io', port=443): Read timed out. (read timeout=20)
+2026-12-11 15:02:18,211 1mg_drug_1056533 download_failed: HTTPSConnectionPool(host='onemg.gumlet.io', port=443): Read timed out. (read timeout=20)
+2026-12-11 15:02:18,258 1mg_drug_1050599 download_failed: HTTPSConnectionPool(host='onemg.gumlet.io', port=443): Read timed out. (read timeout=20)
+2026-12-11 15:02:18,258 1mg_drug_1045405 download_failed: HTTPSConnectionPool(host='onemg.gumlet.io', port=443): Read timed out. (read timeout=20)
+2026-12-11 15:02:18,265 1mg_drug_1040724 download_failed: HTTPSConnectionPool(host='onemg.gumlet.io', port=443): Read timed out. (read timeout=20)
+2026-12-11 15:02:20,560 1mg_drug_1044627 download_failed: HTTPSConnectionPool(host='onemg.gumlet.io', port=443): Read timed out. (read timeout=20)
+2026-12-11 15:02:20,689 1mg_drug_1044645 download_failed: HTTPSConnectionPool(host='onemg.gumlet.io', port=443): Read timed out. (read timeout=20)
+2026-12-11 15:02:20,958 1mg_drug_1046145 download_failed: HTTPSConnectionPool(host='onemg.gumlet.io', port=443): Read timed out. (read timeout=20)
+2026-12-11 15:02:36,892 1mg_drug_1066642 no_image_found
+2026-12-11 15:02:40,766 1mg_drug_1061120 no_image_found
+2026-12-11 15:02:41,673 1mg_drug_1119421 download_failed: HTTPSConnectionPool(host='onemg.gumlet.io', port=443): Read timed out. (read timeout=20)
+2026-12-11 15:02:46,490 1mg_drug_1057152 download_failed: HTTPSConnectionPool(host='onemg.gumlet.io', port=443): Read timed out. (read timeout=20)
+2026-12-11 15:02:54,489 1mg_drug_1061618 download_failed: HTTPSConnectionPool(host='onemg.gumlet.io', port=443): Read timed out. (read timeout=20)
+2026-12-11 15:02:59,485 1mg_drug_1067664 download_failed: HTTPSConnectionPool(host='onemg.gumlet.io', port=443): Read timed out. (read timeout=20)
+2026-12-11 15:03:06,155 1mg_drug_1120020 download_failed: HTTPSConnectionPool(host='onemg.gumlet.io', port=443): Max retries exceeded with url: /a_ignore,c_fit,q_auto,f_auto/038af2eab65b4087be79f98f977c2c5e.jpg (Caused by NameResolutionError("HTTPSConnection(host='onemg.gumlet.io', port=443): Failed to resolve 'onemg.gumlet.io' ([Errno 11001] getaddrinfo failed)"))
+2026-12-11 15:03:06,155 1mg_drug_1120021 download_failed: HTTPSConnectionPool(host='onemg.gumlet.io', port=443): Max retries exceeded with url: /a_ignore,c_fit,q_auto,f_auto/563e9752c9c5417f92ba35f657560d38.jpg (Caused by NameResolutionError("HTTPSConnection(host='onemg.gumlet.io', port=443): Failed to resolve 'onemg.gumlet.io' ([Errno 11001] getaddrinfo failed)"))
+2026-12-11 15:03:17,818 1mg_drug_1120024 download_failed: HTTPSConnectionPool(host='onemg.gumlet.io', port=443): Max retries exceeded with url: /a_ignore,c_fit,q_auto,f_auto/a5bed111a509471a95b2d1257bb8004d.jpg (Caused by NameResolutionError("HTTPSConnection(host='onemg.gumlet.io', port=443): Failed to resolve 'onemg.gumlet.io' ([Errno 11001] getaddrinfo failed)"))
+2026-12-11 15:05:09,967 1mg_drug_1120025 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120025.jpg".
+2026-12-11 15:05:13,751 1mg_drug_1120026 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120026.jpg".
+2026-12-11 15:05:14,266 1mg_drug_1119895 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1119895.jpg".
+2026-12-11 15:05:14,664 1mg_drug_1119990 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1119990.jpg".
+2026-12-11 15:05:16,115 1mg_drug_1120018 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120018.jpg".
+2026-12-11 15:05:19,268 1mg_drug_1119589 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1119589.jpg".
+2026-12-11 15:05:20,133 1mg_drug_1119648 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1119648.jpg".
+2026-12-11 15:05:31,796 1mg_drug_1120266 download_failed: HTTPSConnectionPool(host='onemg.gumlet.io', port=443): Max retries exceeded with url: /a_ignore,c_fit,q_auto,f_auto/2c308dfa018f45f58f6c2172cfee6bb3.jpg (Caused by NameResolutionError("HTTPSConnection(host='onemg.gumlet.io', port=443): Failed to resolve 'onemg.gumlet.io' ([Errno 11001] getaddrinfo failed)"))
+2026-12-11 15:05:35,730 1mg_drug_1120005 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120005.jpg".
+2026-12-11 15:06:29,320 1mg_drug_1120208 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120208.jpg".
+2026-12-11 15:06:30,070 1mg_drug_1120236 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120236.jpg".
+2026-12-11 15:06:31,804 1mg_drug_1120214 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120214.jpg".
+2026-12-11 15:06:42,686 1mg_drug_1120233 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120233.jpg".
+2026-12-11 15:06:42,869 1mg_drug_1120244 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120244.jpg".
+2026-12-11 15:06:46,333 1mg_drug_1120252 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120252.jpg".
+2026-12-11 15:06:50,901 1mg_drug_1120271 failed: Read timeout on endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120271.jpg"
+2026-12-11 15:06:57,217 1mg_drug_1120273 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120273.png".
+2026-12-11 15:07:48,756 1mg_drug_1120372 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120372.jpg".
+2026-12-11 15:07:48,839 1mg_drug_1120317 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120317.jpg".
+2026-12-11 15:08:01,755 1mg_drug_1120378 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120378.jpg".
+2026-12-11 15:08:06,439 1mg_drug_1120430 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120430.jpg".
+2026-12-11 15:08:10,454 1mg_drug_1120436 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120436.jpg".
+2026-12-11 15:08:30,999 1mg_drug_1120498 download_failed: HTTPSConnectionPool(host='onemg.gumlet.io', port=443): Read timed out. (read timeout=20)
+2026-12-11 15:08:37,177 1mg_drug_1120471 download_failed: HTTPSConnectionPool(host='onemg.gumlet.io', port=443): Read timed out.
+2026-12-11 15:08:37,983 1mg_drug_1120461 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120461.jpg".
+2026-12-11 15:08:39,716 1mg_drug_1120442 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120442.png".
+2026-12-11 15:08:41,500 1mg_drug_1120429 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120429.png".
+2026-12-11 15:09:03,278 1mg_drug_1120527 download_failed: HTTPSConnectionPool(host='onemg.gumlet.io', port=443): Read timed out. (read timeout=20)
+2026-12-11 15:09:03,296 1mg_drug_1120529 download_failed: HTTPSConnectionPool(host='onemg.gumlet.io', port=443): Read timed out. (read timeout=20)
+2026-12-11 15:09:14,960 1mg_drug_1120672 download_failed: HTTPSConnectionPool(host='onemg.gumlet.io', port=443): Max retries exceeded with url: /a_ignore,c_fit,q_auto,f_auto/64dd26e0002e4f02b5b394bf7837f541.jpg (Caused by NameResolutionError("HTTPSConnection(host='onemg.gumlet.io', port=443): Failed to resolve 'onemg.gumlet.io' ([Errno 11001] getaddrinfo failed)"))
+2026-12-11 15:09:17,611 1mg_drug_1120462 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120462.jpg".
+2026-12-11 15:09:27,892 1mg_drug_1120465 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120465.jpg".
+2026-12-11 15:09:34,553 1mg_drug_1120466 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120466.jpg".
+2026-12-11 15:10:13,384 1mg_drug_1120650 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120650.jpg".
+2026-12-11 15:10:15,253 1mg_drug_1120557 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120557.jpg".
+2026-12-11 15:12:19,012 1mg_drug_1040724 no_image_found
+2026-12-11 15:12:20,517 1mg_drug_1056533 no_image_found
+2026-12-11 15:12:21,384 1mg_drug_1050599 no_image_found
+2026-12-11 15:12:21,892 1mg_drug_1045405 no_image_found
+2026-12-11 15:12:22,717 1mg_drug_1057152 no_image_found
+2026-12-11 15:12:22,733 1mg_drug_1061120 no_image_found
+2026-12-11 15:12:24,706 1mg_drug_1066642 no_image_found
+2026-12-11 15:12:24,812 1mg_drug_1044645 no_image_found
+2026-12-11 15:12:25,970 1mg_drug_1046145 no_image_found
+2026-12-11 15:12:26,171 1mg_drug_1044627 no_image_found
+2026-12-11 15:12:35,248 1mg_drug_1052480 download_failed: HTTPSConnectionPool(host='onemg.gumlet.io', port=443): Read timed out. (read timeout=20)
+2026-12-11 15:12:40,980 1mg_drug_1061618 no_image_found
+2026-12-11 15:12:43,962 1mg_drug_1067664 download_failed: HTTPSConnectionPool(host='onemg.gumlet.io', port=443): Read timed out. (read timeout=20)
+2026-12-11 15:15:47,716 1mg_drug_1040724 no_image_found
+2026-12-11 15:15:47,716 1mg_drug_1044627 no_image_found
+2026-12-11 15:15:48,716 1mg_drug_1045405 no_image_found
+2026-12-11 15:15:48,787 1mg_drug_1044645 no_image_found
+2026-12-11 15:15:49,258 1mg_drug_1046145 no_image_found
+2026-12-11 15:15:49,377 1mg_drug_1050599 no_image_found
+2026-12-11 15:15:49,892 1mg_drug_1056533 no_image_found
+2026-12-11 15:15:50,382 1mg_drug_1052480 no_image_found
+2026-12-11 15:15:50,514 1mg_drug_1057152 no_image_found
+2026-12-11 15:15:51,172 1mg_drug_1061120 no_image_found
+2026-12-11 15:15:51,273 1mg_drug_1061618 no_image_found
+2026-12-11 15:15:51,989 1mg_drug_1066642 no_image_found
+2026-12-11 15:15:52,461 1mg_drug_1067664 no_image_found
+2026-12-11 15:18:23,424 1mg_drug_1046145 no_image_found
+2026-12-11 15:18:23,425 1mg_drug_1040724 no_image_found
+2026-12-11 15:18:23,441 1mg_drug_1050599 no_image_found
+2026-12-11 15:18:23,460 1mg_drug_1045405 no_image_found
+2026-12-11 15:18:23,466 1mg_drug_1052480 no_image_found
+2026-12-11 15:18:23,491 1mg_drug_1044645 no_image_found
+2026-12-11 15:18:23,641 1mg_drug_1044627 no_image_found
+2026-12-11 15:18:23,671 1mg_drug_1056533 no_image_found
+2026-12-11 15:18:25,602 1mg_drug_1057152 no_image_found
+2026-12-11 15:18:25,713 1mg_drug_1061618 no_image_found
+2026-12-11 15:18:25,940 1mg_drug_1061120 no_image_found
+2026-12-11 15:18:25,940 1mg_drug_1066642 no_image_found
+2026-12-11 15:18:26,034 1mg_drug_1067664 no_image_found
+2026-12-11 15:22:03,173 1mg_drug_1121246 failed: Read timeout on endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121246.jpg"
+2026-12-11 15:22:04,917 1mg_drug_1121154 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121154.jpg".
+2026-12-11 15:22:05,455 1mg_drug_1121109 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121109.jpg".
+2026-12-11 15:22:05,503 1mg_drug_1121100 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121100.png".
+2026-12-11 15:22:15,572 1mg_drug_1121024 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121024.jpg".
+2026-12-11 15:22:16,820 1mg_drug_1121058 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121058.jpg".
+2026-12-11 15:22:17,043 1mg_drug_1121111 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121111.jpg".
+2026-12-11 15:22:17,315 1mg_drug_1120740 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1120740.png".
+2026-12-11 15:23:22,107 1mg_drug_1121268 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121268.jpg".
+2026-12-11 15:23:26,010 1mg_drug_1121325 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121325.jpg".
+2026-12-11 15:23:29,339 1mg_drug_1121326 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121326.jpg".
+2026-12-11 15:23:32,974 1mg_drug_1121363 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121363.jpg".
+2026-12-11 15:23:34,474 1mg_drug_1121287 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121287.jpg".
+2026-12-11 15:23:36,634 1mg_drug_1121330 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121330.jpg".
+2026-12-11 15:23:49,421 1mg_drug_1121335 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121335.png".
+2026-12-11 15:23:56,372 1mg_drug_1121332 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121332.png".
+2026-12-11 15:24:54,611 1mg_drug_1121412 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121412.jpg".
+2026-12-11 15:25:00,269 1mg_drug_1121373 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121373.jpg".
+2026-12-11 15:25:09,915 1mg_drug_1121408 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121408.png".
+2026-12-11 15:25:11,037 1mg_drug_1121371 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121371.png".
+2026-12-11 15:25:11,334 1mg_drug_1121392 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121392.png".
+2026-12-11 15:25:34,936 1mg_drug_1121439 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121439.png".
+2026-12-11 15:25:41,987 1mg_drug_1121457 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121457.png".
+2026-12-11 15:26:35,480 1mg_drug_1121522 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121522.jpg".
+2026-12-11 15:26:44,267 1mg_drug_1121510 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121510.jpg".
+2026-12-11 15:26:44,756 1mg_drug_1121681 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121681.jpg".
+2026-12-11 15:27:33,873 1mg_drug_1040724 no_image_found
+2026-12-11 15:27:33,881 1mg_drug_1052480 no_image_found
+2026-12-11 15:27:33,987 1mg_drug_1056533 no_image_found
+2026-12-11 15:27:33,995 1mg_drug_1045405 no_image_found
+2026-12-11 15:27:34,080 1mg_drug_1046145 no_image_found
+2026-12-11 15:27:34,391 1mg_drug_1050599 no_image_found
+2026-12-11 15:27:34,704 1mg_drug_1044627 no_image_found
+2026-12-11 15:27:34,715 1mg_drug_1044645 no_image_found
+2026-12-11 15:27:36,027 1mg_drug_1061120 no_image_found
+2026-12-11 15:27:36,337 1mg_drug_1057152 no_image_found
+2026-12-11 15:27:36,387 1mg_drug_1067664 no_image_found
+2026-12-11 15:27:36,573 1mg_drug_1061618 no_image_found
+2026-12-11 15:27:36,878 1mg_drug_1066642 no_image_found
+2026-12-11 15:30:21,761 1mg_drug_1121024 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121024.jpg".
+2026-12-11 15:31:41,308 1mg_drug_1121335 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121335.png".
+2026-12-11 15:31:53,628 1mg_drug_1121363 failed: Connection was closed before we received a valid response from endpoint URL: "https://3e3f9ce12747ca453c7d669877415b36.r2.cloudflarestorage.com/1mg-scrape-bronze/1mg/images/1121363.jpg".

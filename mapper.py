@@ -1,6 +1,7 @@
 import asyncio
 from collections import Counter
 from crawl4ai import DomainMapperConfig, DomainMapper
+from urllib.parse import urlparse
 
 async def main():
     async with DomainMapper() as mapper:
@@ -23,9 +24,9 @@ async def main():
     with open("drug_urls.txt", "w", encoding="utf-8") as f:
         for r in results:
             url = r["url"]
-
+            path = urlparse(url).path
             # Keep only drug pages
-            if "/drugs/" in url:
+            if path.startswith("/drugs/" ):
                 f.write(url + "\n")
                 drug_count += 1
 
