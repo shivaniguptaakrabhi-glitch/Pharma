@@ -78,3 +78,50 @@ def test_parse_storage_flags_negated_do_not_store_and_existing_patterns():
         "protect_from_light": True,
         "protect_from_moisture": True,
     }
+
+
+def test_extract_real_generic_and_otc_fixtures_and_list_handling():
+    gen_html = (FIXTURES_DIR / "chlorphenesin_generic.html").read_text(encoding="utf-8")
+    gen_rec = extract_1mg_record("https://www.1mg.com/generics/chlorphenesin-209575", gen_html)
+    assert gen_rec is not None
+    assert gen_rec["medicine_id"] == "1mg_generic_209575"
+    assert gen_rec["medicine_type"] == "generic"
+    assert isinstance(gen_rec["use_of"], list)
+    assert isinstance(gen_rec["warnings_and_precautions"], list)
+    assert len(gen_rec["warnings_and_precautions"]) == 6
+    assert isinstance(gen_rec["common_side_effect"], list)
+    assert gen_rec["common_side_effect"] == ["No common side effects seen"]
+    _assert_no_empty_values(gen_rec)
+
+    otc_html = (FIXTURES_DIR / "himalaya_otc.html").read_text(encoding="utf-8")
+    otc_rec = extract_1mg_record(
+        "https://www.1mg.com/otc/himalaya-diabecon-ds-tablet-manages-blood-sugar-level-otc268145",
+        otc_html,
+    )
+    assert otc_rec is not None
+    assert otc_rec["medicine_id"] == "1mg_otc_268145"
+    assert otc_rec["medicine_type"] == "otc"
+    assert otc_rec["prescription_required"] is False
+    _assert_no_empty_values(otc_rec)
+
+    # Generic HTML list items must not flatten into a single string
+    syn_generic = (
+        '<script>window.__INITIAL_STATE__ = {"genericSaltPageReducer": {"data": {"composition": {"value": '
+        '{"id": 999, "name": "TestSalt", "uses": {"displayText": "<ul><li>Fever</li><li>Pain</li></ul>"}, '
+        '"precautions": {"displayText": "<ul><li>Warn A</li><li>Warn B</li></ul>"}}}}}};</script>'
+    )
+    syn_g = extract_1mg_record("https://www.1mg.com/generics/test-999", syn_generic)
+    assert syn_g is not None
+    assert syn_g["use_of"] == ["Fever", "Pain"]
+    assert syn_g["warnings_and_precautions"] == ["Warn A", "Warn B"]
+
+    # OTC key_ingredients HTML list must join with ", " separator
+    syn_otc = (
+        '<script>window.__INITIAL_STATE__ = {"otcPageReducer": {"staticData": {"sku": {'
+        '"id": 888, "name": "Test OTC", "key_ingredients": {"display_text": "<ul><li>Zinc</li><li>Vitamin C</li></ul>"}'
+        '}}}};</script>'
+    )
+    syn_o = extract_1mg_record("https://www.1mg.com/otc/test-otc888", syn_otc)
+    assert syn_o is not None
+    assert syn_o["salt_composition"] == "Zinc, Vitamin C"
+    assert [i["ingredient_name"] for i in syn_o["ingredients"]] == ["Zinc", "Vitamin C"]

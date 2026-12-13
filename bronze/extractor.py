@@ -538,8 +538,13 @@ def _extract_otc_record(url: str, state: dict[str, Any], ld: dict[str, Any]) -> 
     storage_flags = parse_storage_flags(storage_text)
 
     key_ing_raw = sku.get("key_ingredients")
-    key_ing_text = clean_text(key_ing_raw.get("display_text") if isinstance(key_ing_raw, dict) else key_ing_raw)
-    key_ing_list = clean_list_items(key_ing_raw.get("display_text") if isinstance(key_ing_raw, dict) else key_ing_raw)
+    key_ing_src = (
+        key_ing_raw.get("display_text") or key_ing_raw.get("content")
+        if isinstance(key_ing_raw, dict)
+        else key_ing_raw
+    )
+    key_ing_list = clean_list_items(key_ing_src)
+    key_ing_text = ", ".join(key_ing_list) if key_ing_list else clean_text(key_ing_src)
 
     def _sku_field(key: str) -> str:
         val = sku.get(key)
@@ -615,6 +620,29 @@ def _extract_generic_record(url: str, state: dict[str, Any]) -> dict[str, Any]:
             return clean_text(val.get("displayText") or val.get("content"))
         return clean_text(val)
 
+    def _comp_list(key: str) -> list[str]:
+        val = comp.get(key)
+        items: list[str] = []
+        if isinstance(val, dict):
+            html_or_txt = val.get("displayText") or val.get("content")
+            if html_or_txt:
+                items.extend(clean_list_items(html_or_txt))
+            if not items and isinstance(val.get("values"), list):
+                for entry in val["values"]:
+                    if isinstance(entry, dict):
+                        nested = entry.get("values")
+                        if isinstance(nested, list) and nested:
+                            items.extend(clean_text(str(x)) for x in nested if clean_text(str(x)))
+                        else:
+                            items.extend(clean_list_items(entry.get("displayText") or entry.get("content")))
+                    elif isinstance(entry, str):
+                        items.extend(clean_list_items(entry))
+        elif isinstance(val, list):
+            items.extend(clean_text(str(x)) for x in val if clean_text(str(x)))
+        else:
+            items.extend(clean_list_items(val))
+        return list(dict.fromkeys(i for i in items if i))
+
     author_data = gp.get("authorData") or {}
     raw_last_updated = author_data.get("lastUpdated")
     last_updated = (
@@ -622,16 +650,19 @@ def _extract_generic_record(url: str, state: dict[str, Any]) -> dict[str, Any]:
         if isinstance(raw_last_updated, dict)
         else raw_last_updated
     )
+    warnings_list = _comp_list("precautions") or list(
+        dict.fromkeys(clean_list_items((gp.get("expertAdvice") or {}).get("displayText")))
+    )
     record: dict[str, Any] = {
         "medicine_id": f"1mg_generic_{salt_id}" if salt_id else None,
         "medicineName": name,
         "generic_name": name,
         "medicine_type": "generic",
         "salt_composition": name,
-        "use_of": _comp_text("uses"),
+        "use_of": _comp_list("uses"),
         "mechanism_of_action": _comp_text("mechanismOfAction"),
-        "common_side_effect": _comp_text("sideEffects"),
-        "warnings_and_precautions": _comp_text("precautions") or clean_text((gp.get("expertAdvice") or {}).get("displayText")),
+        "common_side_effect": _comp_list("sideEffects"),
+        "warnings_and_precautions": warnings_list,
         "if_miss": _comp_text("missedDose"),
         "source_name": "Tata 1mg",
         "source_url": url,
