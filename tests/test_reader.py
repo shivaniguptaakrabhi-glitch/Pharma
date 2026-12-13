@@ -607,3 +607,47 @@ def test_dlt_schema_evolution_types_child_tables_quarantine_and_interrupted_reru
     assert rec_stats["submitted"] == 1
     assert rec_stats["dlt_normalized_rows"] == 1
 
+
+def test_consistent_category_and_therapeutic_class_casing_with_acronyms():
+    r1 = normalize_record(
+        {
+            "medicine_id": "1mg_cat_1",
+            "medicine_type": "rx",
+            "therapeutic_class": "HORMONES",
+            "drug_category": "HORMONES",
+        }
+    )
+    assert r1["therapeutic_class"] == "Hormones"
+    assert r1["drug_category"] == "Hormones"
+
+    r2 = normalize_record(
+        {
+            "medicine_id": "1mg_cat_2",
+            "medicine_type": "rx",
+            "therapeutic_class": "NEURO CNS",
+            "drug_category": "NEURO CNS",
+        }
+    )
+    assert r2["therapeutic_class"] == "Neuro CNS"
+    assert r2["drug_category"] == "Neuro CNS"
+
+    r3 = normalize_record(
+        {
+            "medicine_id": "1mg_cat_3",
+            "medicine_type": "rx",
+            "therapeutic_class": "DERMA",
+            "drug_category": "DERMA > Antifungal Dermatological",
+        }
+    )
+    assert r3["therapeutic_class"] == "Derma"
+    assert r3["drug_category"] == "Derma > Antifungal Dermatological"
+
+    r4 = normalize_record(
+        {
+            "medicine_id": "1mg_cat_4",
+            "medicine_type": "rx",
+            "drug_category": "Other RX",
+        }
+    )
+    assert r4["drug_category"] == "Other RX"
+

@@ -351,7 +351,6 @@ class NormalizedMedicine(BaseModel):
         "route_of_administration",
         "salt_composition",
         "combination_type",
-        "drug_category",
         "dosage_unit",
         "introduction",
         "benefits",
@@ -382,15 +381,33 @@ class NormalizedMedicine(BaseModel):
         s = _WS_RE.sub(" ", str(v)).strip()
         return s or None
 
-    @field_validator("therapeutic_class", mode="before")
+    @field_validator("therapeutic_class", "drug_category", mode="before")
     @classmethod
-    def _normalize_therapeutic_class(cls, v: Any) -> str | None:
+    def _normalize_category_fields(cls, v: Any) -> str | None:
+        """Apply consistent Title Case across therapeutic_class & drug_category while preserving acronyms.
+
+        Rule:
+        - Collapse internal whitespace and preserve hierarchy separators (e.g. ``>``).
+        - Keep clinical/regulatory acronyms (``CNS``, ``RX``, ``OTC``, ``ENT``, ``HIV``, ``AIDS``,
+          ``UTI``, ``GIT``, ``CVS``, ``TB``, ``IV``, ``IM``, ``DNA``, ``RNA``) uppercase.
+        - Title-case all-uppercase or all-lowercase tokens consistently.
+        """
         if v is None:
             return None
         cleaned = _WS_RE.sub(" ", str(v)).strip()
         if not cleaned:
             return None
-        return cleaned.title() if cleaned.isupper() else cleaned
+        acronyms = {"CNS", "RX", "OTC", "ENT", "HIV", "AIDS", "UTI", "GIT", "CVS", "TB", "IV", "IM", "DNA", "RNA"}
+        out_tokens: list[str] = []
+        for token in cleaned.split(" "):
+            upper = token.upper()
+            if upper in acronyms:
+                out_tokens.append(upper)
+            elif token.isalpha() and (token.isupper() or token.islower()):
+                out_tokens.append(token.title())
+            else:
+                out_tokens.append(token)
+        return " ".join(out_tokens)
 
     @field_validator("manufacturers", "manufacturer_address", "marketer_name", "marketer_address", mode="before")
     @classmethod
