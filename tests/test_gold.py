@@ -85,6 +85,24 @@ class _FakeCursor:
                     self._result_one = (inserted, 0, 0)
                     return
 
+        if "AS silver_child_cnt" in q_str:
+            cnt = self.state["silver_rows"]
+            self._result_one = (cnt, cnt)
+            return
+
+        if "AS order_mismatch_cnt" in q_str or "AS dup_safety_topics" in q_str:
+            self._result_one = (0,)
+            return
+
+        if (
+            "AS expected_safety_cnt" in q_str
+            or "AS expected_images_cnt" in q_str
+            or "AS expected_parties_cnt" in q_str
+        ):
+            cnt = self.state["silver_rows"]
+            self._result_one = (cnt, cnt)
+            return
+
         if "SELECT COUNT(*) FROM" in q_str:
             for tbl in GOLD_BUSINESS_TABLES[1:]:
                 if tbl in q_str:
@@ -586,6 +604,102 @@ def test_gold_safety_interactions_single_row_per_topic_preserves_richer_info(tmp
                     ("1mg_only_lac",),
                 ).fetchall()
                 assert lac_only == [("lactation", None, "Consult physician while nursing")]
+    finally:
+        with psycopg.connect(dsn) as conn:
+            conn.execute(f"DROP SCHEMA IF EXISTS {gold_schema} CASCADE; DROP SCHEMA IF EXISTS {silver_schema} CASCADE;")
+            conn.commit()
+
+
+@pytest.mark.skipif(not _live_pg_dsn(), reason="Set TEST_DATABASE_URL or DATABASE_URL for live Postgres tests")
+def test_check_gold_integrity_fails_on_old_bug_data_and_passes_clean(tmp_path):
+    dsn = _live_pg_dsn()
+    assert dsn is not None
+    silver_schema = "test_silver_integrity_bugs"
+    gold_schema = "test_gold_integrity_bugs"
+
+    sample_path = Path("output/1mg_data.json")
+    src_records = json.loads(sample_path.read_text(encoding="utf-8"))[:5]
+    tmp_json = tmp_path / "sample5.json"
+    tmp_json.write_text(json.dumps(src_records), encoding="utf-8")
+
+    with psycopg.connect(dsn) as conn:
+        conn.execute(f"DROP SCHEMA IF EXISTS {gold_schema} CASCADE; DROP SCHEMA IF EXISTS {silver_schema} CASCADE;")
+        conn.commit()
+
+    try:
+        run_dlt_silver(
+            input_path=tmp_json,
+            errors_path=tmp_path / "errs.jsonl",
+            dataset_name=silver_schema,
+            pg_dsn=dsn,
+            pipelines_dir=str(tmp_path / "dlt"),
+        )
+        sync_all_gold_tables(dsn, silver_schema=silver_schema, gold_schema=gold_schema)
+        assert check_gold_integrity(dsn, silver_schema=silver_schema, gold_schema=gold_schema)["passed"] is True
+
+        # Inject Bug 1 (scrambled order), missing child row, and Bug 4 (duplicate topic)
+        with psycopg.connect(dsn) as conn:
+            with conn.cursor() as cur:
+                # Duplicate topic ('Kidney' alongside canonical 'kidney')
+                cur.execute(
+                    f"""
+                    INSERT INTO {gold_schema}.medicine_safety_interactions (
+                        interaction_id, medicine_id, interaction_type, status, description, additional_data, row_hash
+                    )
+                    SELECT
+                        md5(interaction_id::text || '_dup')::uuid, medicine_id, 'Kidney', status, description, additional_data, row_hash
+                    FROM {gold_schema}.medicine_safety_interactions
+                    WHERE interaction_type = 'kidney'
+                    LIMIT 1
+                    """
+                )
+            conn.commit()
+
+        dup_chk = check_gold_integrity(dsn, silver_schema=silver_schema, gold_schema=gold_schema)
+        assert dup_chk["passed"] is False, f"Expected failure on duplicate safety topic, got: {dup_chk}"
+
+        # Clean resync, then inject scrambled order in medicine_warnings (swap warning_order 0 and 1)
+        sync_all_gold_tables(dsn, silver_schema=silver_schema, gold_schema=gold_schema)
+        with psycopg.connect(dsn) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"""
+                    WITH target_med AS (
+                        SELECT medicine_id FROM {gold_schema}.medicine_warnings GROUP BY medicine_id HAVING COUNT(*) >= 2 LIMIT 1
+                    ),
+                    top2 AS (
+                        SELECT w.warning_id, w.warning_text, w.warning_order
+                        FROM {gold_schema}.medicine_warnings w
+                        JOIN target_med t ON t.medicine_id = w.medicine_id
+                        ORDER BY w.warning_order
+                        LIMIT 2
+                    ),
+                    swapped AS (
+                        SELECT
+                            warning_id,
+                            FIRST_VALUE(warning_text) OVER (ORDER BY warning_order DESC) AS new_text
+                        FROM top2
+                    )
+                    UPDATE {gold_schema}.medicine_warnings w
+                    SET warning_text = s.new_text
+                    FROM swapped s
+                    WHERE w.warning_id = s.warning_id
+                    """
+                )
+            conn.commit()
+        order_chk = check_gold_integrity(dsn, silver_schema=silver_schema, gold_schema=gold_schema)
+        assert order_chk["passed"] is False, f"Expected failure on scrambled child order, got: {order_chk}"
+
+        # Clean resync, then delete one child row -> count mismatch
+        sync_all_gold_tables(dsn, silver_schema=silver_schema, gold_schema=gold_schema)
+        with psycopg.connect(dsn) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"DELETE FROM {gold_schema}.medicine_uses WHERE use_id = (SELECT use_id FROM {gold_schema}.medicine_uses LIMIT 1)"
+                )
+            conn.commit()
+        count_chk = check_gold_integrity(dsn, silver_schema=silver_schema, gold_schema=gold_schema)
+        assert count_chk["passed"] is False, f"Expected failure on child count mismatch, got: {count_chk}"
     finally:
         with psycopg.connect(dsn) as conn:
             conn.execute(f"DROP SCHEMA IF EXISTS {gold_schema} CASCADE; DROP SCHEMA IF EXISTS {silver_schema} CASCADE;")

@@ -921,9 +921,8 @@ def _safety_topic_sql(raw_key_expr: sql.Composable) -> sql.Composable:
     ).format(k=raw_key_expr)
 
 
-def _sync_safety_interactions(cur, silver_schema: str, gold_schema: str) -> dict[str, int]:
-    """Reconcile safety_advise and *Interaction fields into gold.medicine_safety_interactions."""
-    med_cols = _get_columns(cur, silver_schema, "medicines")
+def _safety_union_parts(med_cols: set[str], silver_schema: str) -> list[sql.Composable]:
+    """Build SQL UNION ALL parts for normalized safety interactions from Silver."""
     parts: list[sql.Composable] = []
 
     if "safety_advise" in med_cols:
@@ -1011,7 +1010,13 @@ def _sync_safety_interactions(cur, silver_schema: str, gold_schema: str) -> dict
                     s=sql.Identifier(silver_schema),
                 )
             )
+    return parts
 
+
+def _sync_safety_interactions(cur, silver_schema: str, gold_schema: str) -> dict[str, int]:
+    """Reconcile safety_advise and *Interaction fields into gold.medicine_safety_interactions."""
+    med_cols = _get_columns(cur, silver_schema, "medicines")
+    parts = _safety_union_parts(med_cols, silver_schema)
     if not parts:
         return {"inserted": 0, "updated": 0, "deleted": 0, "row_count": 0}
 
@@ -1140,15 +1145,10 @@ def _sync_safety_interactions(cur, silver_schema: str, gold_schema: str) -> dict
     return _collect_child_sync_counts(cur, gold_schema, "medicine_safety_interactions")
 
 
-def _sync_images(cur, silver_schema: str, gold_schema: str) -> dict[str, int]:
-    """Combine product_image_url + product_images cleanly without duplicate URLs."""
-    med_cols = _get_columns(cur, silver_schema, "medicines")
-    img_cols = _get_columns(cur, silver_schema, "medicines__product_images")
+def _images_union_parts(med_cols: set[str], img_cols: set[str], silver_schema: str) -> list[sql.Composable]:
+    """Build SQL UNION ALL parts for Gold medicine_images from Silver."""
     has_primary = "product_image_url" in med_cols
     has_list = "_dlt_parent_id" in img_cols and "value" in img_cols
-    if not has_primary and not has_list:
-        return {"inserted": 0, "updated": 0, "deleted": 0, "row_count": 0}
-
     parts: list[sql.Composable] = []
     if has_primary:
         parts.append(
@@ -1194,6 +1194,16 @@ def _sync_images(cur, silver_schema: str, gold_schema: str) -> dict[str, int]:
                 s=sql.Identifier(silver_schema),
             )
         )
+    return parts
+
+
+def _sync_images(cur, silver_schema: str, gold_schema: str) -> dict[str, int]:
+    """Combine product_image_url + product_images cleanly without duplicate URLs."""
+    med_cols = _get_columns(cur, silver_schema, "medicines")
+    img_cols = _get_columns(cur, silver_schema, "medicines__product_images")
+    parts = _images_union_parts(med_cols, img_cols, silver_schema)
+    if not parts:
+        return {"inserted": 0, "updated": 0, "deleted": 0, "row_count": 0}
 
     union_sql = sql.SQL("\nUNION ALL\n").join(parts)
     pk_expr = _uuid_sql(sql.SQL("'img:' || sr.medicine_id || ':' || sr.image_url"))
@@ -1274,9 +1284,8 @@ def _sync_images(cur, silver_schema: str, gold_schema: str) -> dict[str, int]:
     return _collect_child_sync_counts(cur, gold_schema, "medicine_images")
 
 
-def _sync_parties(cur, silver_schema: str, gold_schema: str) -> dict[str, int]:
-    """Sync role-based manufacturer and marketer rows into gold.medicine_parties."""
-    med_cols = _get_columns(cur, silver_schema, "medicines")
+def _parties_union_parts(med_cols: set[str], silver_schema: str) -> list[sql.Composable]:
+    """Build SQL UNION ALL parts for Gold medicine_parties from Silver."""
     parts: list[sql.Composable] = []
 
     if {"manufacturers", "manufacturer_id", "manufacturer_address", "manufacturer_pincode"} & med_cols:
@@ -1323,7 +1332,13 @@ def _sync_parties(cur, silver_schema: str, gold_schema: str) -> dict[str, int]:
                 s=sql.Identifier(silver_schema),
             )
         )
+    return parts
 
+
+def _sync_parties(cur, silver_schema: str, gold_schema: str) -> dict[str, int]:
+    """Sync role-based manufacturer and marketer rows into gold.medicine_parties."""
+    med_cols = _get_columns(cur, silver_schema, "medicines")
+    parts = _parties_union_parts(med_cols, silver_schema)
     if not parts:
         return {"inserted": 0, "updated": 0, "deleted": 0, "row_count": 0}
 
@@ -1583,6 +1598,198 @@ def check_gold_integrity(
     if missing_updated_at > 0:
         violations.append(f"Found {missing_updated_at} records with updated_at IS NULL")
 
+    child_checks: dict[str, dict[str, int]] = {}
+    ordered_specs = (
+        ("medicine_uses", "medicines__use_of", "use_order", "use_text", "value"),
+        ("medicine_warnings", "medicines__warnings_and_precautions", "warning_order", "warning_text", "value"),
+        ("medicine_side_effects", "medicines__common_side_effect", "side_effect_order", "side_effect_text", "value"),
+        ("medicine_ingredients", "medicines__ingredients", "ingredient_order", "ingredient_name", "ingredient_name"),
+        ("medicine_drug_interactions", "medicines__drug_drug_interactions", "interaction_order", "drug", "drug"),
+        ("medicine_food_interactions", "medicines__food_interactions", "interaction_order", "factor", "factor"),
+    )
+    with psycopg.connect(dsn) as conn:
+        with conn.cursor() as cur:
+            med_cols = _get_columns(cur, silver_schema, "medicines")
+            for gtbl, stbl, gorder, glbl, slbl in ordered_specs:
+                if gtbl not in found_tables:
+                    continue
+                scols = _get_columns(cur, silver_schema, stbl)
+                if "_dlt_parent_id" not in scols or slbl not in scols:
+                    continue
+                cur.execute(
+                    sql.SQL(
+                        """
+                        SELECT
+                            (
+                                SELECT COUNT(*)
+                                FROM {s}.medicines m
+                                JOIN {s}.{stbl} c ON c._dlt_parent_id = m._dlt_id
+                                WHERE c.{slbl} IS NOT NULL AND c.{slbl} <> ''
+                            ) AS silver_child_cnt,
+                            (
+                                SELECT COUNT(*) FROM {g}.{gtbl}
+                            ) AS gold_child_cnt
+                        """
+                    ).format(
+                        s=sql.Identifier(silver_schema),
+                        stbl=sql.Identifier(stbl),
+                        slbl=sql.Identifier(slbl),
+                        g=sql.Identifier(gold_schema),
+                        gtbl=sql.Identifier(gtbl),
+                    )
+                )
+                s_cnt, g_cnt = cur.fetchone()
+                if s_cnt != g_cnt:
+                    violations.append(f"Child count mismatch for {gtbl}: gold={g_cnt} vs silver={s_cnt}")
+
+                order_expr = _list_order_expr(scols, "c")
+                cur.execute(
+                    sql.SQL(
+                        """
+                        WITH s_raw AS (
+                            SELECT
+                                m.medicine_id,
+                                {order_expr} AS ord,
+                                c.{slbl} AS lbl
+                            FROM {s}.medicines m
+                            JOIN {s}.{stbl} c ON c._dlt_parent_id = m._dlt_id
+                            WHERE c.{slbl} IS NOT NULL AND c.{slbl} <> ''
+                        ),
+                        s_ord AS (
+                            SELECT
+                                medicine_id,
+                                ROW_NUMBER() OVER (PARTITION BY medicine_id ORDER BY ord) AS pos,
+                                lbl
+                            FROM s_raw
+                        ),
+                        g_ord AS (
+                            SELECT
+                                g.medicine_id,
+                                ROW_NUMBER() OVER (PARTITION BY g.medicine_id ORDER BY g.{gorder}) AS pos,
+                                g.{glbl} AS lbl
+                            FROM {g}.{gtbl} g
+                            WHERE EXISTS (SELECT 1 FROM {s}.medicines m WHERE m.medicine_id = g.medicine_id)
+                        )
+                        SELECT COUNT(*) AS order_mismatch_cnt
+                        FROM s_ord s
+                        FULL OUTER JOIN g_ord g ON g.medicine_id = s.medicine_id AND g.pos = s.pos
+                        WHERE s.lbl IS DISTINCT FROM g.lbl
+                        """
+                    ).format(
+                        order_expr=order_expr,
+                        slbl=sql.Identifier(slbl),
+                        s=sql.Identifier(silver_schema),
+                        stbl=sql.Identifier(stbl),
+                        gorder=sql.Identifier(gorder),
+                        glbl=sql.Identifier(glbl),
+                        g=sql.Identifier(gold_schema),
+                        gtbl=sql.Identifier(gtbl),
+                    )
+                )
+                order_mismatches = int(cur.fetchone()[0])
+                if order_mismatches > 0:
+                    violations.append(
+                        f"List order mismatch in {gtbl}: {order_mismatches} positions differ from {stbl}"
+                    )
+                child_checks[gtbl] = {
+                    "silver_count": int(s_cnt),
+                    "gold_count": int(g_cnt),
+                    "order_mismatches": order_mismatches,
+                }
+
+            if "medicine_safety_interactions" in found_tables:
+                cur.execute(
+                    sql.SQL(
+                        """
+                        SELECT COUNT(*) AS dup_safety_topics
+                        FROM (
+                            SELECT medicine_id, {topic_expr} AS canonical_topic
+                            FROM {g}.medicine_safety_interactions
+                            GROUP BY medicine_id, {topic_expr}
+                            HAVING COUNT(*) > 1
+                        ) dup
+                        """
+                    ).format(
+                        topic_expr=_safety_topic_sql(sql.SQL("interaction_type")),
+                        g=sql.Identifier(gold_schema),
+                    )
+                )
+                dup_topics = int(cur.fetchone()[0])
+                if dup_topics > 0:
+                    violations.append(
+                        f"Duplicate canonical (medicine_id, topic) in medicine_safety_interactions: {dup_topics}"
+                    )
+
+                safety_parts = _safety_union_parts(med_cols, silver_schema)
+                if safety_parts:
+                    cur.execute(
+                        sql.SQL(
+                            """
+                            WITH raw_safety AS ({union_sql}),
+                            expected AS (
+                                SELECT DISTINCT medicine_id, topic
+                                FROM raw_safety
+                                WHERE topic IS NOT NULL AND topic <> ''
+                            )
+                            SELECT
+                                (SELECT COUNT(*) FROM expected) AS expected_safety_cnt,
+                                (SELECT COUNT(*) FROM {g}.medicine_safety_interactions) AS gold_safety_cnt
+                            """
+                        ).format(union_sql=sql.SQL("\nUNION ALL\n").join(safety_parts), g=sql.Identifier(gold_schema))
+                    )
+                    exp_safety, gold_safety = cur.fetchone()
+                    if exp_safety != gold_safety:
+                        violations.append(
+                            f"Child count mismatch for medicine_safety_interactions: gold={gold_safety} vs silver={exp_safety}"
+                        )
+                    child_checks["medicine_safety_interactions"] = {
+                        "silver_count": int(exp_safety),
+                        "gold_count": int(gold_safety),
+                        "duplicate_topics": dup_topics,
+                    }
+
+            if "medicine_images" in found_tables:
+                img_cols = _get_columns(cur, silver_schema, "medicines__product_images")
+                img_parts = _images_union_parts(med_cols, img_cols, silver_schema)
+                if img_parts:
+                    cur.execute(
+                        sql.SQL(
+                            """
+                            WITH raw_imgs AS ({union_sql}),
+                            expected AS (SELECT DISTINCT medicine_id, image_url FROM raw_imgs)
+                            SELECT
+                                (SELECT COUNT(*) FROM expected) AS expected_images_cnt,
+                                (SELECT COUNT(*) FROM {g}.medicine_images) AS gold_images_cnt
+                            """
+                        ).format(union_sql=sql.SQL("\nUNION ALL\n").join(img_parts), g=sql.Identifier(gold_schema))
+                    )
+                    exp_imgs, gold_imgs = cur.fetchone()
+                    if exp_imgs != gold_imgs:
+                        violations.append(
+                            f"Child count mismatch for medicine_images: gold={gold_imgs} vs silver={exp_imgs}"
+                        )
+                    child_checks["medicine_images"] = {"silver_count": int(exp_imgs), "gold_count": int(gold_imgs)}
+
+            if "medicine_parties" in found_tables:
+                party_parts = _parties_union_parts(med_cols, silver_schema)
+                if party_parts:
+                    cur.execute(
+                        sql.SQL(
+                            """
+                            WITH src_raw AS ({union_sql})
+                            SELECT
+                                (SELECT COUNT(*) FROM src_raw) AS expected_parties_cnt,
+                                (SELECT COUNT(*) FROM {g}.medicine_parties) AS gold_parties_cnt
+                            """
+                        ).format(union_sql=sql.SQL("\nUNION ALL\n").join(party_parts), g=sql.Identifier(gold_schema))
+                    )
+                    exp_parties, gold_parties = cur.fetchone()
+                    if exp_parties != gold_parties:
+                        violations.append(
+                            f"Child count mismatch for medicine_parties: gold={gold_parties} vs silver={exp_parties}"
+                        )
+                    child_checks["medicine_parties"] = {"silver_count": int(exp_parties), "gold_count": int(gold_parties)}
+
     return {
         "passed": len(violations) == 0,
         "violations": violations,
@@ -1600,6 +1807,7 @@ def check_gold_integrity(
         "bad_mrp_count": bad_mrp_count,
         "bad_price_per_unit_count": bad_ppu_count,
         "missing_updated_at": missing_updated_at,
+        "child_checks": child_checks,
     }
 
 
