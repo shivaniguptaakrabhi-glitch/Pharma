@@ -1,0 +1,143 @@
+version: 1
+tags:
+  M: Mandatory
+  R: Recommended
+  O: Optional
+sources:
+  scraped: Extracted from 1mg HTML/API source pages
+  external: Requires external regulatory/clinical database outside 1mg
+  workflow: Assigned by downstream curation, audit, or pipeline lifecycle
+
+sections:
+  MEDICINE IDENTIFICATION:
+    - {name: medicine_id, tag: M, source: scraped}
+    - {name: medicineName, tag: M, source: scraped, silver_column: medicine_name}
+    - {name: generic_name, tag: M, source: scraped}
+    - {name: brand_name, tag: M, source: scraped}
+    - {name: medicine_type, tag: M, source: scraped}
+    - {name: dosage_form, tag: M, source: scraped}
+    - {name: strength, tag: M, source: scraped}
+    - {name: route_of_administration, tag: M, source: scraped}
+    - {name: salt_composition, tag: M, source: scraped}
+    - {name: combination_type, tag: M, source: scraped}
+    - {name: prescription_required, tag: M, source: scraped}
+    - {name: schedule_classification, tag: M, source: external}
+    - {name: therapeutic_class, tag: M, source: scraped}
+    - {name: pharmacological_class, tag: R, source: external}
+    - {name: drug_category, tag: R, source: scraped}
+    - {name: dosage_unit, tag: R, source: scraped}
+    - {name: is_controlled_substance, tag: M, source: external}
+    - {name: habit_forming, tag: R, source: scraped}
+
+  ACTIVE INGREDIENTS:
+    - {name: ingredients, tag: M, source: scraped, child_table: medicines__ingredients}
+    - {name: ingredient_name, tag: M, source: scraped, child_table: medicines__ingredients, child_column: ingredient_name}
+    - {name: ingredient_strength, tag: M, source: scraped, child_table: medicines__ingredients, child_column: ingredient_strength_raw}
+    - {name: ingredient_unit, tag: M, source: scraped, child_table: medicines__ingredients, child_column: strength_unit}
+    - {name: ingredient_role, tag: R, source: external}
+
+  CLINICAL INFORMATION:
+    - {name: use_of, tag: M, source: scraped, child_table: medicines__use_of, child_column: value}
+    - {name: introduction, tag: R, source: scraped}
+    - {name: benefits, tag: R, source: scraped}
+    - {name: description, tag: R, source: scraped}
+    - {name: mechanism_of_action, tag: R, source: scraped}
+    - {name: how_to_use, tag: R, source: scraped}
+    - {name: recommended_dosage, tag: R, source: external}
+    - {name: dosage_frequency, tag: R, source: external}
+    - {name: dosage_duration, tag: R, source: external}
+    - {name: maximum_daily_dose, tag: R, source: external}
+    - {name: minimum_age, tag: R, source: external}
+    - {name: maximum_age, tag: R, source: external}
+    - {name: pediatric_use, tag: R, source: external}
+    - {name: geriatric_use, tag: R, source: external}
+    - {name: if_miss, tag: R, source: scraped}
+    - {name: overdose_information, tag: R, source: scraped}
+    - {name: fact_box, tag: R, source: scraped}
+    - {name: pharmacokinetics, tag: O, source: external}
+    - {name: onset_of_action, tag: O, source: external}
+    - {name: duration_of_action, tag: O, source: external}
+
+  SAFETY AND WARNINGS:
+    - {name: contraindications, tag: M, source: external}
+    - {name: warnings_and_precautions, tag: M, source: scraped, child_table: medicines__warnings_and_precautions, child_column: value}
+    - {name: safety_advise, tag: R, source: scraped}
+    - {name: common_side_effect, tag: R, source: scraped, child_table: medicines__common_side_effect, child_column: value}
+    - {name: serious_side_effects, tag: R, source: external}
+    - {name: drug_drug_interactions, tag: M, source: scraped, child_table: medicines__drug_drug_interactions, child_column: drug}
+    - {name: disease_interactions, tag: M, source: external}
+    - {name: allergy_warnings, tag: M, source: external}
+    - {name: contraindicated_combinations, tag: M, source: external}
+    - {name: alcoholInteraction, tag: R, source: scraped, silver_column: alcohol_interaction}
+    - {name: food_interactions, tag: R, source: scraped, child_table: medicines__food_interactions, child_column: factor}
+    - {name: supplement_interactions, tag: R, source: external}
+    - {name: interaction_severity, tag: R, source: external}
+    - {name: interaction_evidence, tag: R, source: external}
+    - {name: pregnancyInteraction, tag: R, source: scraped, silver_column: pregnancy_interaction}
+    - {name: lactationInteraction, tag: R, source: scraped, silver_column: lactation_interaction}
+    - {name: drivingInteraction, tag: R, source: scraped, silver_column: driving_interaction}
+    - {name: kidneyInteraction, tag: R, source: scraped, silver_column: kidney_interaction}
+    - {name: liverInteraction, tag: R, source: scraped, silver_column: liver_interaction}
+
+  PHARMACEUTICAL INFORMATION:
+    - {name: excipients, tag: R, source: external}
+    - {name: inactive_ingredients, tag: R, source: external}
+    - {name: composition_per_unit, tag: M, source: scraped}
+    - {name: packaging, tag: R, source: scraped}
+    - {name: package, tag: M, source: scraped}
+    - {name: pack_quantity, tag: M, source: scraped}
+    - {name: pack_unit, tag: M, source: scraped}
+    - {name: packaging_type, tag: R, source: scraped}
+    - {name: shelf_life, tag: R, source: external}
+    - {name: storage, tag: R, source: scraped}
+    - {name: storage_temperature_min, tag: R, source: scraped}
+    - {name: storage_temperature_max, tag: R, source: scraped}
+    - {name: protect_from_light, tag: R, source: scraped}
+    - {name: protect_from_moisture, tag: R, source: scraped}
+    - {name: reconstitution_instructions, tag: R, source: external}
+    - {name: after_opening_expiry, tag: R, source: external}
+    - {name: appearance_description, tag: O, source: external}
+    - {name: product_image_url, tag: R, source: scraped}
+
+  MANUFACTURER INFORMATION:
+    - {name: manufacturers, tag: M, source: scraped}
+    - {name: manufacturer_id, tag: M, source: scraped}
+    - {name: manufacturer_address, tag: R, source: scraped}
+    - {name: marketer_name, tag: R, source: scraped}
+    - {name: marketer_address, tag: R, source: scraped}
+    - {name: manufacturing_licence_number, tag: R, source: external}
+    - {name: country_of_origin, tag: R, source: scraped}
+
+  REGULATORY INFORMATION:
+    - {name: drug_approval_status, tag: M, source: external}
+    - {name: schedule_type, tag: M, source: external}
+    - {name: regulatory_authority, tag: R, source: external}
+    - {name: regulatory_reference, tag: R, source: external}
+    - {name: narcotic_classification, tag: R, source: external}
+    - {name: batch_tracking_supported, tag: R, source: external}
+
+  COMMERCIAL INFORMATION:
+    - {name: mrp, tag: R, source: scraped}
+    - {name: price_currency, tag: R, source: scraped}
+    - {name: price_per_unit, tag: R, source: scraped}
+    - {name: price_effective_date, tag: R, source: external}
+    - {name: availability_status, tag: R, source: scraped}
+
+  SOURCE AND DATA MANAGEMENT:
+    - {name: source_name, tag: M, source: scraped}
+    - {name: source_url, tag: M, source: scraped}
+    - {name: source_product_id, tag: R, source: scraped}
+    - {name: extracted_at, tag: M, source: scraped}
+    - {name: source_last_updated, tag: R, source: scraped}
+    - {name: lastupdate, tag: M, source: scraped}
+    - {name: verification_status, tag: M, source: workflow}
+    - {name: verified_at, tag: R, source: workflow}
+    - {name: data_confidence, tag: R, source: workflow}
+    - {name: extraction_version, tag: R, source: workflow}
+    - {name: content_hash, tag: R, source: workflow}
+    - {name: approval_status, tag: M, source: workflow}
+    - {name: reviewed_by, tag: R, source: workflow}
+    - {name: review_notes, tag: R, source: workflow}
+    - {name: created_at, tag: M, source: workflow}
+    - {name: updated_at, tag: M, source: workflow}
+    - {name: deleted_at, tag: R, source: workflow}
