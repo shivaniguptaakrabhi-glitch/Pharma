@@ -229,3 +229,23 @@ def test_dagster_pools_and_run_coordinator_concurrency_config(monkeypatch, tmp_p
             [{"key": "dagster/concurrency_key", "value": "silver_postgres", "limit": 1}], [r1]
         )
         assert old_style_counter.is_blocked(r2) is False
+
+
+def test_packaging_artifacts_and_env_example():
+    from pathlib import Path
+    import yaml
+
+    compose = yaml.safe_load(Path("docker-compose.yml").read_text(encoding="utf-8"))
+    assert {"postgres", "dagster-webserver", "dagster-daemon"} <= set(compose["services"])
+    assert Path("Dockerfile").exists()
+    assert Path("README.md").exists()
+
+    env_ex = Path(".env.example").read_text(encoding="utf-8")
+    for var in ("R2_ENDPOINT_URL", "R2_PUBLIC_BASE_URL", "DATABASE_URL"):
+        assert var in env_ex
+
+    req_prod = Path("requirements.txt").read_text(encoding="utf-8")
+    req_dev = Path("requirements-dev.txt").read_text(encoding="utf-8")
+    assert "pytest" not in req_prod
+    assert "pytest==" in req_dev
+    assert "moto" in req_dev

@@ -5,9 +5,9 @@ lxml==6.0.2
 pydantic==2.13.3
 boto3==1.40.48
 python-dotenv==1.1.1
+PyYAML==6.0.3
 psycopg==3.2.3
 psycopg2-binary==2.9.10
 dlt==1.33.0
 dagster==1.13.32
 dagster-webserver==1.13.32
-pytest==8.3.4

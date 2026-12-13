@@ -1,0 +1,13 @@
+.git/
+.env
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.sqlite
+*.sqlite3
+output/
+.pytest_cache/
+.tmp_dagster_home_*/
+dagster_home/
+.dlt/secrets.toml
