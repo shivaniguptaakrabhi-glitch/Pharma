@@ -252,3 +252,110 @@ def test_packaging_artifacts_and_env_example():
     assert "pytest" not in req_prod
     assert "pytest==" in req_dev
     assert "moto" in req_dev
+
+
+def test_silver_job_partition_execution_with_moto_r2(monkeypatch, tmp_path):
+    import os
+    from pathlib import Path
+
+    import boto3
+    import dlt
+    from dagster import materialize
+    from moto import mock_aws
+
+    from pharma_pipeline.resources import PostgresResource, R2Resource
+    from silver.dlt_loader import run_dlt_silver
+
+    monkeypatch.setenv("R2_ACCOUNT_ID", "")
+    monkeypatch.setenv("R2_ENDPOINT_URL", "")
+    monkeypatch.setenv("S3_ENDPOINT_URL", "")
+    monkeypatch.setenv("R2_ACCESS_KEY_ID", "test")
+    monkeypatch.setenv("R2_SECRET_ACCESS_KEY", "test")
+    monkeypatch.setenv("R2_BUCKET_NAME", "pharma-r2-dagster-test")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test")
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
+
+    live_dsn = os.getenv("TEST_DATABASE_URL") or os.getenv("DATABASE_URL")
+    if live_dsn and "dummy" in live_dsn:
+        live_dsn = None
+    monkeypatch.setenv("DATABASE_URL", live_dsn or "postgresql://unused")
+
+    sample_records = json.loads(Path("output/1mg_data.json").read_text(encoding="utf-8"))[:5]
+
+    with mock_aws():
+        s3 = boto3.client("s3", region_name="us-east-1")
+        s3.create_bucket(Bucket="pharma-r2-dagster-test")
+        s3.put_object(
+            Bucket="pharma-r2-dagster-test",
+            Key="tata-1mg/shards/part_01.json",
+            Body=json.dumps(sample_records),
+            ContentType="application/json",
+        )
+
+        if live_dsn:
+            import psycopg
+
+            temp_schema = "test_silver_dagster_moto"
+            with psycopg.connect(live_dsn) as conn:
+                conn.execute(f"DROP SCHEMA IF EXISTS {temp_schema} CASCADE")
+                conn.commit()
+            try:
+                res = materialize(
+                    [silver_postgres_medicines],
+                    partition_key="part_01",
+                    resources={
+                        "r2": R2Resource(
+                            account_id="",
+                            endpoint_url="",
+                            access_key_id="test",
+                            secret_access_key="test",
+                            region="us-east-1",
+                            bucket_name="pharma-r2-dagster-test",
+                            prefix="tata-1mg",
+                        ),
+                        "postgres": PostgresResource(dsn=live_dsn, silver_schema=temp_schema),
+                    },
+                )
+                assert res.success is True
+                evals = res.get_asset_check_evaluations()
+                assert len(evals) == 1 and evals[0].passed is True
+                with psycopg.connect(live_dsn) as conn:
+                    cnt = conn.execute(f"SELECT COUNT(*) FROM {temp_schema}.medicines").fetchone()[0]
+                assert cnt == 5
+            finally:
+                with psycopg.connect(live_dsn) as conn:
+                    conn.execute(f"DROP SCHEMA IF EXISTS {temp_schema} CASCADE")
+                    conn.commit()
+        else:
+            out_bucket = (tmp_path / "dlt_out").as_uri()
+            with patch(
+                "pharma_pipeline.assets.silver.run_dlt_silver",
+                side_effect=lambda **kw: run_dlt_silver(
+                    s3_bucket=kw["s3_bucket"],
+                    s3_key=kw["s3_key"],
+                    s3_image_prefix=kw["s3_image_prefix"],
+                    errors_path=tmp_path / "errs.jsonl",
+                    destination=dlt.destinations.filesystem(bucket_url=out_bucket),
+                    pipelines_dir=str(tmp_path / "dlt"),
+                ),
+            ):
+                res = materialize(
+                    [silver_postgres_medicines],
+                    partition_key="part_01",
+                    resources={
+                        "r2": R2Resource(
+                            account_id="",
+                            endpoint_url="",
+                            access_key_id="test",
+                            secret_access_key="test",
+                            region="us-east-1",
+                            bucket_name="pharma-r2-dagster-test",
+                            prefix="tata-1mg",
+                        ),
+                        "postgres": PostgresResource(dsn="postgresql://unused"),
+                    },
+                )
+            assert res.success is True
+            evals = res.get_asset_check_evaluations()
+            assert len(evals) == 1 and evals[0].passed is True

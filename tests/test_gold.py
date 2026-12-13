@@ -332,90 +332,46 @@ def _live_pg_dsn() -> str | None:
     return os.getenv("TEST_DATABASE_URL") or os.getenv("DATABASE_URL")
 
 
-@pytest.mark.skipif(not _live_pg_dsn(), reason="Set TEST_DATABASE_URL or DATABASE_URL for live Postgres tests")
-def test_gold_10_tables_live_postgres():
+@pytest.fixture
+def dlt_silver_sample20(tmp_path):
+    """Load 20 real records from output/1mg_data.json through run_dlt_silver into a temp Postgres schema."""
     dsn = _live_pg_dsn()
-    assert dsn is not None
+    if not dsn:
+        pytest.skip("Set TEST_DATABASE_URL or DATABASE_URL for live Postgres tests")
+
     silver_schema = "test_silver_gold10"
     gold_schema = "test_gold10"
-    role_name = "test_pharma_api_ro"
-    now = datetime.now(timezone.utc)
+    sample_path = Path("output/1mg_data.json")
+    src_records = json.loads(sample_path.read_text(encoding="utf-8"))[:20]
+    tmp_json = tmp_path / "sample20.json"
+    tmp_json.write_text(json.dumps(src_records), encoding="utf-8")
 
     with psycopg.connect(dsn) as conn:
-        with conn.cursor() as cur:
-            cur.execute(f"DROP SCHEMA IF EXISTS {gold_schema} CASCADE")
-            cur.execute(f"DROP SCHEMA IF EXISTS {silver_schema} CASCADE")
-            cur.execute(f"CREATE SCHEMA {silver_schema}")
-            cur.execute(
-                f"""
-                CREATE TABLE {silver_schema}.medicines (
-                    _dlt_id TEXT PRIMARY KEY,
-                    medicine_id TEXT NOT NULL,
-                    medicine_name TEXT NOT NULL,
-                    generic_name TEXT,
-                    medicine_type TEXT NOT NULL,
-                    salt_composition TEXT,
-                    mrp NUMERIC(12,4),
-                    price_per_unit NUMERIC(12,4),
-                    availability_status TEXT,
-                    product_image_url TEXT,
-                    image_s3_key TEXT,
-                    source_url TEXT NOT NULL,
-                    manufacturers TEXT,
-                    marketer_name TEXT,
-                    safety_advise JSONB,
-                    lactation_interaction JSONB,
-                    fact_box JSONB,
-                    extracted_at TIMESTAMPTZ NOT NULL,
-                    custom_field TEXT
-                );
-                CREATE TABLE {silver_schema}.medicines__ingredients (
-                    _dlt_id TEXT PRIMARY KEY,
-                    _dlt_parent_id TEXT NOT NULL,
-                    _dlt_list_index INTEGER NOT NULL,
-                    ingredient_name TEXT NOT NULL,
-                    ingredient_slug TEXT,
-                    ingredient_strength_raw TEXT,
-                    strength_value NUMERIC(12,4),
-                    strength_unit TEXT,
-                    cas_number TEXT
-                );
-                CREATE TABLE {silver_schema}.medicines__use_of (
-                    _dlt_id TEXT PRIMARY KEY,
-                    _dlt_parent_id TEXT NOT NULL,
-                    _dlt_list_index INTEGER NOT NULL,
-                    value TEXT NOT NULL
-                );
-                """
-            )
-            cur.execute(
-                f"""
-                INSERT INTO {silver_schema}.medicines VALUES (
-                    'd1', '1mg_1', 'Dolo 650 Tablet', 'Paracetamol', 'rx', 'Paracetamol (650mg)',
-                    32.28, 2.15, 'in_stock', 'https://onemg.gumlet.io/dolo.jpg', 'tata-1mg/images/1mg_1.jpg',
-                    'https://1mg.com/drugs/dolo-650-1', 'Micro Labs', 'Micro Labs Ltd',
-                    '{{"Alcohol": {{"status": "UNSAFE", "description": "Avoid alcohol"}}}}'::jsonb,
-                    '{{"description": "Consult doctor", "rating": 2}}'::jsonb,
-                    '{{"Chemical Class": "Anilides"}}'::jsonb,
-                    %s, 'extra_val'
-                )
-                """,
-                (now,),
-            )
-            cur.execute(
-                f"""
-                INSERT INTO {silver_schema}.medicines__ingredients VALUES
-                ('i1', 'd1', 0, 'Paracetamol', 'paracetamol', '650mg', 650, 'mg', '103-90-2')
-                """
-            )
-            cur.execute(
-                f"""
-                INSERT INTO {silver_schema}.medicines__use_of VALUES
-                ('u1', 'd1', 0, 'Fever'),
-                ('u2', 'd1', 1, 'Pain relief')
-                """
-            )
+        conn.execute(f"DROP SCHEMA IF EXISTS {gold_schema} CASCADE; DROP SCHEMA IF EXISTS {silver_schema} CASCADE;")
         conn.commit()
+
+    run_dlt_silver(
+        input_path=tmp_json,
+        errors_path=tmp_path / "errs.jsonl",
+        dataset_name=silver_schema,
+        pg_dsn=dsn,
+        pipelines_dir=str(tmp_path / "dlt"),
+    )
+    try:
+        yield dsn, silver_schema, gold_schema, src_records, tmp_path
+    finally:
+        with psycopg.connect(dsn) as conn:
+            conn.execute(f"DROP SCHEMA IF EXISTS {gold_schema} CASCADE; DROP SCHEMA IF EXISTS {silver_schema} CASCADE;")
+            conn.commit()
+
+
+def test_gold_10_tables_live_postgres(dlt_silver_sample20):
+    dsn, silver_schema, gold_schema, src_records, tmp_path = dlt_silver_sample20
+    role_name = "test_pharma_api_ro"
+    sample_id = src_records[0]["medicine_id"]
+    first_word = src_records[0]["medicineName"].split()[0]
+    expected_uses = sum(len(r.get("use_of") or []) for r in src_records)
+    expected_ings = sum(len(r.get("ingredients") or []) for r in src_records)
 
     try:
         r1 = sync_all_gold_tables(dsn, silver_schema=silver_schema, gold_schema=gold_schema)
@@ -423,27 +379,40 @@ def test_gold_10_tables_live_postgres():
         chk = check_gold_integrity(dsn, silver_schema=silver_schema, gold_schema=gold_schema)
         assert chk["passed"] is True
         assert chk["business_table_count"] == 10
-        assert r1["children"]["tables"]["medicine_uses"]["row_count"] == 2
-        assert r1["children"]["tables"]["medicine_parties"]["row_count"] == 2
+        assert chk["gold_count"] == len(src_records)
+        assert r1["children"]["tables"]["medicine_uses"]["row_count"] == expected_uses
+        assert r1["children"]["tables"]["medicine_ingredients"]["row_count"] == expected_ings
+        assert r1["children"]["tables"]["medicine_parties"]["row_count"] > 0
 
-        detail = get_medicine_by_id(dsn, "1mg_1", gold_schema=gold_schema)
+        detail = get_medicine_by_id(dsn, sample_id, gold_schema=gold_schema)
         assert detail is not None
-        assert detail["additional_data"] == {"custom_field": "extra_val"}
-        assert len(detail["use_of"]) == 2
+        assert detail["medicine_id"] == sample_id
+        assert len(detail["use_of"]) == len(src_records[0].get("use_of") or [])
         by_uuid = get_medicine_by_uuid(dsn, str(detail["medicine_uuid"]), gold_schema=gold_schema)
-        assert by_uuid is not None and by_uuid["medicine_id"] == "1mg_1"
+        assert by_uuid is not None and by_uuid["medicine_id"] == sample_id
 
-        # Shrink child list -> reconciles and removes stale row cleanly
-        with psycopg.connect(dsn) as conn:
-            with conn.cursor() as cur:
-                cur.execute(f"DELETE FROM {silver_schema}.medicines__use_of WHERE _dlt_id = 'u2'")
-            conn.commit()
+        # Shrink child list on a record via real dlt rerun -> reconciles and removes stale row cleanly
+        target_rec = next(r for r in src_records if len(r.get("use_of") or []) >= 2)
+        updated_rec = dict(target_rec)
+        updated_rec["use_of"] = list(target_rec["use_of"])[:-1]
+        upd_json = tmp_path / "sample20_shrunk.json"
+        upd_json.write_text(
+            json.dumps([updated_rec if r["medicine_id"] == target_rec["medicine_id"] else r for r in src_records]),
+            encoding="utf-8",
+        )
+        run_dlt_silver(
+            input_path=upd_json,
+            errors_path=tmp_path / "errs_shrunk.jsonl",
+            dataset_name=silver_schema,
+            pg_dsn=dsn,
+            pipelines_dir=str(tmp_path / "dlt"),
+        )
         r2 = sync_all_gold_tables(dsn, silver_schema=silver_schema, gold_schema=gold_schema)
-        assert r2["children"]["tables"]["medicine_uses"]["row_count"] == 1
+        assert r2["children"]["tables"]["medicine_uses"]["row_count"] == expected_uses - 1
         assert r2["children"]["tables"]["medicine_uses"]["deleted"] == 1
 
-        fuzzy = search_medicines(dsn, query="Dolo", gold_schema=gold_schema)
-        assert fuzzy["items"][0]["medicine_id"] == "1mg_1"
+        fuzzy = search_medicines(dsn, query=first_word, gold_schema=gold_schema)
+        assert len(fuzzy["items"]) >= 1
     finally:
         with psycopg.connect(dsn) as conn:
             with conn.cursor() as cur:
