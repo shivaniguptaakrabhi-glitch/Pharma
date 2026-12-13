@@ -1,0 +1,125 @@
+"""Gold-stage Dagster assets and blocking integrity checks across 10 normalized tables."""
+
+from typing import Any
+
+from dagster import (
+    AllPartitionMapping,
+    AssetCheckResult,
+    AssetDep,
+    AssetExecutionContext,
+    Backoff,
+    Config,
+    MetadataValue,
+    RetryPolicy,
+    asset,
+    asset_check,
+)
+
+from gold.build_tables import (
+    check_gold_integrity,
+    ensure_api_readonly_role,
+    sync_gold_child_tables,
+    sync_gold_medicines,
+)
+from pharma_pipeline.assets.silver import silver_postgres_medicines
+from pharma_pipeline.resources import PostgresResource
+
+
+class GoldSyncConfig(Config):
+    """Explicit completeness gate preventing accidental deletion on partial Silver runs."""
+
+    confirm_silver_complete: bool = False
+    min_silver_rows: int = 1
+
+
+@asset(
+    group_name="gold",
+    deps=[AssetDep(silver_postgres_medicines, partition_mapping=AllPartitionMapping())],
+    retry_policy=RetryPolicy(max_retries=2, delay=15, backoff=Backoff.EXPONENTIAL),
+    op_tags={"dagster/concurrency_key": "gold_postgres"},
+)
+def gold_medicines(
+    context: AssetExecutionContext,
+    config: GoldSyncConfig,
+    postgres: PostgresResource,
+) -> dict[str, Any]:
+    """Incrementally sync gold.medicines from Silver and enforce read-only API role."""
+    result = sync_gold_medicines(
+        dsn=postgres.dsn,
+        silver_schema=postgres.silver_schema,
+        gold_schema=postgres.gold_schema,
+        confirm_silver_complete=config.confirm_silver_complete,
+        min_silver_rows=config.min_silver_rows,
+    )
+    if postgres.ensure_api_role:
+        ensure_api_readonly_role(
+            dsn=postgres.dsn,
+            role_name=postgres.api_role_name,
+            gold_schema=postgres.gold_schema,
+            silver_schema=postgres.silver_schema,
+        )
+    context.add_output_metadata(
+        {
+            "gold_medicines_count": result["row_count"],
+            "silver_count": result["silver_count"],
+            "inserted": result["inserted"],
+            "updated": result["updated"],
+            "unchanged": result["unchanged"],
+            "deleted": result["deleted"],
+            "confirm_silver_complete": result["confirm_silver_complete"],
+            "migrations_applied": MetadataValue.json(result["migrations_applied"]),
+            "schema": MetadataValue.text(result["schema"]),
+        }
+    )
+    return result
+
+
+@asset(
+    group_name="gold",
+    deps=[gold_medicines],
+    retry_policy=RetryPolicy(max_retries=2, delay=15, backoff=Backoff.EXPONENTIAL),
+    op_tags={"dagster/concurrency_key": "gold_postgres"},
+)
+def gold_child_tables(
+    context: AssetExecutionContext,
+    postgres: PostgresResource,
+) -> dict[str, Any]:
+    """Incrementally reconcile all 9 normalized Gold child tables in PostgreSQL."""
+    result = sync_gold_child_tables(
+        dsn=postgres.dsn,
+        silver_schema=postgres.silver_schema,
+        gold_schema=postgres.gold_schema,
+    )
+    context.add_output_metadata(
+        {
+            "schema": MetadataValue.text(result["schema"]),
+            "child_table_counts": MetadataValue.json(
+                {k: v["row_count"] for k, v in result["tables"].items()}
+            ),
+        }
+    )
+    return result
+
+
+@asset_check(asset=gold_medicines, blocking=True)
+def gold_quality_check(postgres: PostgresResource) -> AssetCheckResult:
+    """Verify 10 normalized Gold business tables, Silver row counts, null rates, UUIDs, and price > 0."""
+    report = check_gold_integrity(
+        dsn=postgres.dsn,
+        silver_schema=postgres.silver_schema,
+        gold_schema=postgres.gold_schema,
+    )
+    return AssetCheckResult(
+        passed=report["passed"],
+        metadata={
+            "business_table_count": report["business_table_count"],
+            "silver_count": report["silver_count"],
+            "gold_count": report["gold_count"],
+            "distinct_medicine_ids": report["distinct_medicine_ids"],
+            "bad_mrp_count": report["bad_mrp_count"],
+            "bad_price_per_unit_count": report["bad_price_per_unit_count"],
+            "missing_updated_at": report["missing_updated_at"],
+            "null_rates": MetadataValue.json(report["null_rates"]),
+            "violations": MetadataValue.json(report["violations"]),
+        },
+    )

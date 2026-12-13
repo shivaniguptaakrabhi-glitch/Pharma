@@ -5,3 +5,8 @@ output/
 .venv/
 venv/
 .env
+.dlt/secrets.toml
+.dagster/
+.tmp_dagster_home_*/
+.pytest_cache/
+dagster_home/

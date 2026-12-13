@@ -1,0 +1,177 @@
+"""Amazon S3 upload and client helper using boto3 (supports temporary session tokens)."""
+
+from __future__ import annotations
+
+import argparse
+import mimetypes
+import os
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+
+import boto3
+from boto3.s3.transfer import TransferConfig
+from botocore.config import Config
+from dotenv import load_dotenv
+
+load_dotenv()
+
+TRANSFER_CONFIG = TransferConfig(
+    multipart_threshold=16 * 1024 * 1024,
+    multipart_chunksize=16 * 1024 * 1024,
+    max_concurrency=10,
+)
+
+
+def get_r2_endpoint_url() -> str | None:
+    """Resolve Cloudflare R2 S3-compatible endpoint from R2_ENDPOINT_URL or R2_ACCOUNT_ID."""
+    endpoint = os.getenv("R2_ENDPOINT_URL") or os.getenv("S3_ENDPOINT_URL")
+    if endpoint:
+        return endpoint.rstrip("/")
+    account_id = os.getenv("R2_ACCOUNT_ID")
+    if account_id:
+        return f"https://{account_id.strip()}.r2.cloudflarestorage.com"
+    return None
+
+
+def get_s3_client():
+    """Create a boto3 S3-compatible client configured for Cloudflare R2 (or S3)."""
+    access_key = os.getenv("R2_ACCESS_KEY_ID") or os.environ["AWS_ACCESS_KEY_ID"]
+    secret_key = os.getenv("R2_SECRET_ACCESS_KEY") or os.environ["AWS_SECRET_ACCESS_KEY"]
+    session_token = os.getenv("R2_SESSION_TOKEN") or os.getenv("AWS_SESSION_TOKEN")
+    region = os.getenv("R2_REGION") or os.getenv("AWS_DEFAULT_REGION") or "auto"
+    endpoint_url = get_r2_endpoint_url()
+
+    return boto3.client(
+        "s3",
+        endpoint_url=endpoint_url,
+        region_name=region,
+        aws_access_key_id=access_key,
+        aws_secret_access_key=secret_key,
+        aws_session_token=session_token,
+        config=Config(
+            signature_version="s3v4",
+            max_pool_connections=64,
+            retries={"max_attempts": 5, "mode": "standard"},
+        ),
+    )
+
+
+def list_existing_keys(s3, bucket: str, prefix: str) -> set[str]:
+    """List existing object keys under `prefix` using paginated list_objects_v2."""
+    clean_prefix = prefix.strip("/")
+    if clean_prefix:
+        clean_prefix = f"{clean_prefix}/"
+    paginator = s3.get_paginator("list_objects_v2")
+    keys: set[str] = set()
+    for page in paginator.paginate(Bucket=bucket, Prefix=clean_prefix):
+        for obj in page.get("Contents", []):
+            key = obj.get("Key")
+            if key:
+                keys.add(key)
+    return keys
+
+
+def upload_file_to_s3(local_path: Path, bucket: str, s3_key: str) -> str:
+    """Upload a JSON/JSONL or binary file to S3 using multipart streaming."""
+    s3 = get_s3_client()
+    s3.head_bucket(Bucket=bucket)
+    if local_path.suffix == ".jsonl":
+        content_type = "application/x-ndjson"
+    elif local_path.suffix == ".json":
+        content_type = "application/json"
+    else:
+        content_type = mimetypes.guess_type(local_path.name)[0] or "application/octet-stream"
+
+    s3.upload_file(
+        Filename=str(local_path),
+        Bucket=bucket,
+        Key=s3_key,
+        ExtraArgs={"ContentType": content_type},
+        Config=TRANSFER_CONFIG,
+    )
+    uri = f"s3://{bucket}/{s3_key}"
+    print(f"Uploaded file -> {uri}")
+    return uri
+
+
+def _upload_one_image(
+    s3,
+    img_path: Path,
+    bucket: str,
+    prefix: str,
+    existing_keys: set[str],
+) -> bool:
+    key = f"{prefix.rstrip('/')}/{img_path.name}"
+    if key in existing_keys:
+        return False
+
+    mime, _ = mimetypes.guess_type(img_path.name)
+    s3.upload_file(
+        Filename=str(img_path),
+        Bucket=bucket,
+        Key=key,
+        ExtraArgs={"ContentType": mime or "application/octet-stream"},
+    )
+    return True
+
+
+def upload_images_to_s3(
+    images_dir: Path,
+    bucket: str,
+    prefix: str = "tata-1mg/images",
+    max_workers: int = 32,
+    skip_existing: bool = True,
+) -> int:
+    """Upload downloaded images concurrently to R2/S3, skipping keys already in storage."""
+    if not images_dir.exists():
+        return 0
+
+    files = [p for p in images_dir.iterdir() if p.is_file()]
+    if not files:
+        return 0
+
+    s3 = get_s3_client()
+    s3.head_bucket(Bucket=bucket)
+    existing_keys = list_existing_keys(s3, bucket, prefix) if skip_existing else set()
+
+    uploaded = 0
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        futures = [
+            pool.submit(_upload_one_image, s3, path, bucket, prefix, existing_keys)
+            for path in files
+        ]
+        for fut in as_completed(futures):
+            if fut.result():
+                uploaded += 1
+
+    print(f"Uploaded {uploaded} new images (local total: {len(files)}) -> s3://{bucket}/{prefix}/")
+    return uploaded
+
+
+def main() -> None:
+    """Upload crawled JSON and downloaded images to Cloudflare R2 (S3-compatible)."""
+    parser = argparse.ArgumentParser(description="Upload Tata 1mg output JSON and images to Cloudflare R2.")
+    parser.add_argument("--bucket", default=os.getenv("R2_BUCKET_NAME") or os.getenv("S3_BUCKET_NAME"))
+    parser.add_argument("--prefix", default=os.getenv("R2_PREFIX") or os.getenv("S3_PREFIX", "tata-1mg"))
+    parser.add_argument("--json-path", type=Path, default=Path("output/1mg_data.json"))
+    parser.add_argument("--images-dir", type=Path, default=Path("output/images"))
+    parser.add_argument("--s3-key", default=None, help="Explicit R2/S3 key for --json-path (defaults to <prefix>/<filename>).")
+    parser.add_argument("--workers", type=int, default=32)
+    args = parser.parse_args()
+
+    if not args.bucket:
+        raise SystemExit("Missing bucket: set R2_BUCKET_NAME (or S3_BUCKET_NAME) in .env or pass --bucket.")
+
+    if args.json_path.exists():
+        json_key = args.s3_key or f"{args.prefix.rstrip('/')}/{args.json_path.name}"
+        upload_file_to_s3(args.json_path, args.bucket, json_key)
+    upload_images_to_s3(
+        args.images_dir,
+        bucket=args.bucket,
+        prefix=f"{args.prefix.rstrip('/')}/images",
+        max_workers=args.workers,
+    )
+
+
+if __name__ == "__main__":
+    main()

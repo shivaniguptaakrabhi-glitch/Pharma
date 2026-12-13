@@ -601,14 +601,18 @@ def extract_1mg_record(url: str, html_text: str) -> dict[str, Any] | None:
     else:
         return None
 
-    now_iso = datetime.now(timezone.utc).isoformat()
-    raw["extracted_at"] = now_iso
     raw["extraction_version"] = EXTRACTION_VERSION
 
     pruned = prune_empty(raw)
     if not pruned or not pruned.get("medicineName"):
         return None
 
-    digest = hashlib.sha256(json.dumps(pruned, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+    hash_payload = {
+        k: v
+        for k, v in pruned.items()
+        if k not in ("extracted_at", "extraction_version", "content_hash")
+    }
+    digest = hashlib.sha256(json.dumps(hash_payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+    pruned["extracted_at"] = datetime.now(timezone.utc).isoformat()
     pruned["content_hash"] = digest
     return pruned

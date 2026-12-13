@@ -1,3 +1,13 @@
-httpx>=0.27.0
-beautifulsoup4>=4.12.0
-lxml>=5.0.0
+crawl4ai==0.9.6
+httpx==0.28.1
+beautifulsoup4==4.14.2
+lxml==6.0.2
+pydantic==2.13.3
+boto3==1.40.48
+python-dotenv==1.1.1
+psycopg==3.2.3
+psycopg2-binary==2.9.10
+dlt==1.33.0
+dagster==1.13.32
+dagster-webserver==1.13.32
+pytest==8.3.4

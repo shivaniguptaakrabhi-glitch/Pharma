@@ -1,3 +1,5 @@
+"""Resumable async Tata 1mg crawler consuming filtered URLs directly from mapper.py."""
+
 from __future__ import annotations
 
 import argparse
@@ -5,13 +7,15 @@ import asyncio
 import json
 import sqlite3
 import time
+import zlib
 from pathlib import Path
 from typing import TextIO
 from urllib.parse import urlparse
 
 import httpx
 
-from extractor import extract_1mg_record
+from bronze.extractor import extract_1mg_record
+from bronze.mapper import map_required_urls
 
 DEFAULT_HEADERS = {
     "User-Agent": (
@@ -41,21 +45,19 @@ def init_state_db(db_path: Path) -> sqlite3.Connection:
     return conn
 
 
-def load_pending_urls(input_path: Path, conn: sqlite3.Connection, limit: int | None) -> list[str]:
-    """Load URLs from input_path that have not yet succeeded."""
+def filter_pending_urls(urls: list[str], conn: sqlite3.Connection, limit: int | None) -> list[str]:
+    """Skip URLs already marked 'ok' in SQLite and apply optional limit."""
     done = {
         row[0]
         for row in conn.execute("SELECT url FROM crawl_status WHERE status = 'ok'")
     }
     pending: list[str] = []
-    with input_path.open("r", encoding="utf-8") as f:
-        for line in f:
-            url = line.strip()
-            if not url or url in done:
-                continue
-            pending.append(url)
-            if limit is not None and len(pending) >= limit:
-                break
+    for url in urls:
+        if not url or url in done:
+            continue
+        pending.append(url)
+        if limit is not None and len(pending) >= limit:
+            break
     return pending
 
 
@@ -188,8 +190,8 @@ class CombinedWriter:
             self._fp = None
 
 
-async def run_batch(
-    input_path: Path,
+async def run_urls(
+    urls: list[str],
     output_path: Path,
     state_db: Path,
     concurrency: int,
@@ -199,9 +201,9 @@ async def run_batch(
     fmt: str,
     images_dir: Path | None = None,
 ) -> None:
-    """Run resumable async crawl combining all URLs into one output file."""
+    """Run resumable async crawl over an in-memory list of mapped URLs."""
     conn = init_state_db(state_db)
-    pending = load_pending_urls(input_path, conn, limit)
+    pending = filter_pending_urls(urls, conn, limit)
     if not pending:
         print("No pending URLs to crawl.")
         conn.close()
@@ -260,6 +262,50 @@ async def run_batch(
     print(f"Finished: ok={counts['ok']}, skipped/err={counts['other']}")
 
 
+async def run_mapped_crawl(
+    output_path: Path,
+    state_db: Path,
+    concurrency: int,
+    limit: int | None,
+    delay: float,
+    retries: int,
+    fmt: str,
+    images_dir: Path | None = None,
+    map_source: str = "sitemap+cc+wayback+robots+feed+homepage",
+    map_concurrency: int = 10,
+    map_timeout: int = 1800,
+    shard_index: int = 1,
+    total_shards: int = 1,
+) -> None:
+    """Map and filter Tata 1mg URLs via DomainMapper, optionally shard, and crawl directly."""
+    if total_shards < 1 or not (1 <= shard_index <= total_shards):
+        raise ValueError(f"Invalid shard configuration: shard_index={shard_index}, total_shards={total_shards}")
+
+    urls = await map_required_urls(
+        domain="1mg.com",
+        source=map_source,
+        max_urls=-1,
+        concurrency=map_concurrency,
+        source_timeout=map_timeout,
+    )
+    if total_shards > 1:
+        target = shard_index - 1
+        urls = [u for u in urls if (zlib.crc32(u.encode("utf-8")) % total_shards) == target]
+        print(f"Shard {shard_index}/{total_shards} selected {len(urls)} URLs")
+
+    await run_urls(
+        urls=urls,
+        output_path=output_path,
+        state_db=state_db,
+        concurrency=concurrency,
+        limit=limit,
+        delay=delay,
+        retries=retries,
+        fmt=fmt,
+        images_dir=images_dir,
+    )
+
+
 async def run_single(url: str, images_dir: Path | None = None) -> None:
     """Fetch a single URL and print its extracted JSON (omitting empty fields)."""
     if images_dir is not None:
@@ -274,34 +320,50 @@ async def run_single(url: str, images_dir: Path | None = None) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Tata 1mg combined drugs+generics JSON crawler.")
     parser.add_argument("--url", help="Crawl and print a single Tata 1mg URL.")
-    parser.add_argument("--input", type=Path, default=Path("1mg_urls.txt"))
-    parser.add_argument("--output", type=Path, default=Path("output/1mg_data.json"))
-    parser.add_argument("--state-db", type=Path, default=Path("output/crawl_state.sqlite"))
+    parser.add_argument("--output", type=Path, default=None)
+    parser.add_argument("--state-db", type=Path, default=None)
     parser.add_argument("--format", choices=("json", "jsonl"), default="json", help="Output single JSON array or JSONL.")
+    parser.add_argument("--shard-index", type=int, default=1, help="1-based shard index when splitting crawl across workers.")
+    parser.add_argument("--total-shards", type=int, default=1, help="Total number of deterministic URL shards (e.g. 10).")
     parser.add_argument("--concurrency", type=int, default=10)
     parser.add_argument("--limit", type=int, default=None, help="Max URLs to process in this run.")
     parser.add_argument("--delay", type=float, default=0.0, help="Optional per-request delay in seconds.")
     parser.add_argument("--retries", type=int, default=3)
     parser.add_argument("--download-images", action="store_true", help="Also download unwatermarked product images locally.")
     parser.add_argument("--images-dir", type=Path, default=Path("output/images"), help="Directory for downloaded images.")
+    parser.add_argument("--map-source", default="sitemap+cc+wayback+robots+feed+homepage")
+    parser.add_argument("--map-concurrency", type=int, default=10)
+    parser.add_argument("--map-timeout", type=int, default=1800)
     args = parser.parse_args()
 
     images_dir = args.images_dir if args.download_images else None
+    if args.total_shards > 1:
+        default_output = Path(f"output/shards/part_{args.shard_index:02d}.json")
+        default_state = Path(f"output/crawl_state_part_{args.shard_index:02d}.sqlite")
+    else:
+        default_output = Path("output/1mg_data.json")
+        default_state = Path("output/crawl_state.sqlite")
+    output_path = args.output or default_output
+    state_db = args.state_db or default_state
 
     if args.url:
         asyncio.run(run_single(args.url, images_dir=images_dir))
     else:
         asyncio.run(
-            run_batch(
-                input_path=args.input,
-                output_path=args.output,
-                state_db=args.state_db,
+            run_mapped_crawl(
+                output_path=output_path,
+                state_db=state_db,
                 concurrency=args.concurrency,
                 limit=args.limit,
                 delay=args.delay,
                 retries=args.retries,
                 fmt=args.format,
                 images_dir=images_dir,
+                map_source=args.map_source,
+                map_concurrency=args.map_concurrency,
+                map_timeout=args.map_timeout,
+                shard_index=args.shard_index,
+                total_shards=args.total_shards,
             )
         )
 
