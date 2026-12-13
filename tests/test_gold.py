@@ -507,3 +507,86 @@ def test_gold_list_order_matches_dlt_silver_source_order(tmp_path):
         with psycopg.connect(dsn) as conn:
             conn.execute(f"DROP SCHEMA IF EXISTS {gold_schema} CASCADE; DROP SCHEMA IF EXISTS {silver_schema} CASCADE;")
             conn.commit()
+
+
+@pytest.mark.skipif(not _live_pg_dsn(), reason="Set TEST_DATABASE_URL or DATABASE_URL for live Postgres tests")
+def test_gold_safety_interactions_single_row_per_topic_preserves_richer_info(tmp_path):
+    dsn = _live_pg_dsn()
+    assert dsn is not None
+    silver_schema = "test_silver_safety_dedup"
+    gold_schema = "test_gold_safety_dedup"
+
+    sample_path = Path("output/1mg_data.json")
+    real_recs = json.loads(sample_path.read_text(encoding="utf-8"))[:2]
+    diff_rec = dict(real_recs[0])
+    diff_rec["medicine_id"] = "1mg_diff_safety"
+    diff_rec["source_url"] = "https://www.1mg.com/drugs/diff-safety-999991"
+    diff_rec["safety_advise"] = {
+        **diff_rec["safety_advise"],
+        "Breast feeding": {"status": "CAUTION", "description": "Short breast feeding note"},
+    }
+    diff_rec["lactationInteraction"] = "Different lactation description"
+
+    only_lac_rec = {
+        "medicine_id": "1mg_only_lac",
+        "medicineName": "Only Lac Tab",
+        "medicine_type": "rx",
+        "source_url": "https://www.1mg.com/drugs/only-lac-999992",
+        "lactationInteraction": "Consult physician while nursing",
+        "extracted_at": real_recs[0]["extracted_at"],
+    }
+
+    tmp_json = tmp_path / "safety_sample.json"
+    tmp_json.write_text(json.dumps(real_recs + [diff_rec, only_lac_rec]), encoding="utf-8")
+
+    with psycopg.connect(dsn) as conn:
+        conn.execute(f"DROP SCHEMA IF EXISTS {gold_schema} CASCADE; DROP SCHEMA IF EXISTS {silver_schema} CASCADE;")
+        conn.commit()
+
+    try:
+        run_dlt_silver(
+            input_path=tmp_json,
+            errors_path=tmp_path / "errs.jsonl",
+            dataset_name=silver_schema,
+            pg_dsn=dsn,
+            pipelines_dir=str(tmp_path / "dlt"),
+        )
+        sync_all_gold_tables(dsn, silver_schema=silver_schema, gold_schema=gold_schema)
+
+        with psycopg.connect(dsn) as conn:
+            with conn.cursor() as cur:
+                for r in real_recs:
+                    rows = cur.execute(
+                        f"SELECT interaction_type, status, description, additional_data "
+                        f"FROM {gold_schema}.medicine_safety_interactions WHERE medicine_id=%s",
+                        (r["medicine_id"],),
+                    ).fetchall()
+                    by_topic = {row[0]: row for row in rows}
+                    assert set(by_topic.keys()) == {"alcohol", "pregnancy", "lactation", "driving", "kidney", "liver"}
+                    assert len(rows) == 6
+                    lac_row = by_topic["lactation"]
+                    assert lac_row[1] == r["safety_advise"]["Breast feeding"]["status"]
+                    assert lac_row[2] == r["safety_advise"]["Breast feeding"]["description"]
+
+                diff_rows = cur.execute(
+                    f"SELECT interaction_type, status, description, additional_data "
+                    f"FROM {gold_schema}.medicine_safety_interactions WHERE medicine_id=%s AND interaction_type='lactation'",
+                    ("1mg_diff_safety",),
+                ).fetchall()
+                assert len(diff_rows) == 1
+                _, d_status, d_desc, d_extra = diff_rows[0]
+                assert d_status == "CAUTION"
+                blob = json.dumps({"status": d_status, "description": d_desc, "additional_data": d_extra})
+                assert "CAUTION" in blob
+                assert "Short breast feeding note" in blob
+                assert "Different lactation description" in blob
+
+                lac_only = cur.execute(
+                    f"SELECT interaction_type, status, description FROM {gold_schema}.medicine_safety_interactions WHERE medicine_id=%s",
+                    ("1mg_only_lac",),
+                ).fetchall()
+                assert lac_only == [("lactation", None, "Consult physician while nursing")]
+    finally:
+        with psycopg.connect(dsn) as conn:
+            conn.execute(f"DROP SCHEMA IF EXISTS {gold_schema} CASCADE; DROP SCHEMA IF EXISTS {silver_schema} CASCADE;")
+            conn.commit()

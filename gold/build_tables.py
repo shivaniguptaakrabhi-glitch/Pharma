@@ -890,6 +890,37 @@ def _sync_dict_interaction_child(
     return _collect_child_sync_counts(cur, gold_schema, gold_table)
 
 
+def _safety_topic_sql(raw_key_expr: sql.Composable) -> sql.Composable:
+    """Map raw safety keys and *Interaction columns to canonical topic labels."""
+    return sql.SQL(
+        """
+        CASE lower(regexp_replace(btrim({k}), '[^a-zA-Z0-9]+', '_', 'g'))
+            WHEN 'alcohol' THEN 'alcohol'
+            WHEN 'alcoholinteraction' THEN 'alcohol'
+            WHEN 'alcohol_interaction' THEN 'alcohol'
+            WHEN 'pregnancy' THEN 'pregnancy'
+            WHEN 'pregnancyinteraction' THEN 'pregnancy'
+            WHEN 'pregnancy_interaction' THEN 'pregnancy'
+            WHEN 'breast_feeding' THEN 'lactation'
+            WHEN 'breastfeeding' THEN 'lactation'
+            WHEN 'lactation' THEN 'lactation'
+            WHEN 'lactationinteraction' THEN 'lactation'
+            WHEN 'lactation_interaction' THEN 'lactation'
+            WHEN 'driving' THEN 'driving'
+            WHEN 'drivinginteraction' THEN 'driving'
+            WHEN 'driving_interaction' THEN 'driving'
+            WHEN 'kidney' THEN 'kidney'
+            WHEN 'kidneyinteraction' THEN 'kidney'
+            WHEN 'kidney_interaction' THEN 'kidney'
+            WHEN 'liver' THEN 'liver'
+            WHEN 'liverinteraction' THEN 'liver'
+            WHEN 'liver_interaction' THEN 'liver'
+            ELSE lower(btrim({k}))
+        END
+        """
+    ).format(k=raw_key_expr)
+
+
 def _sync_safety_interactions(cur, silver_schema: str, gold_schema: str) -> dict[str, int]:
     """Reconcile safety_advise and *Interaction fields into gold.medicine_safety_interactions."""
     med_cols = _get_columns(cur, silver_schema, "medicines")
@@ -901,7 +932,8 @@ def _sync_safety_interactions(cur, silver_schema: str, gold_schema: str) -> dict
                 """
                 SELECT
                     m.medicine_id,
-                    kv.key AS interaction_type,
+                    kv.key AS raw_key,
+                    {topic_expr} AS topic,
                     CASE WHEN jsonb_typeof(kv.value) = 'object' THEN kv.value->>'status' END AS status,
                     CASE
                         WHEN jsonb_typeof(kv.value) = 'object' THEN kv.value->>'description'
@@ -911,25 +943,28 @@ def _sync_safety_interactions(cur, silver_schema: str, gold_schema: str) -> dict
                     CASE
                         WHEN jsonb_typeof(kv.value) = 'object' THEN (kv.value - 'status' - 'description')
                         ELSE '{{}}'::jsonb
-                    END AS additional_data
+                    END AS additional_data,
+                    1 AS source_priority
                 FROM {s}.medicines m
                 CROSS JOIN LATERAL jsonb_each(
                     CASE WHEN jsonb_typeof(m.safety_advise) = 'object' THEN m.safety_advise ELSE '{{}}'::jsonb END
                 ) AS kv(key, value)
                 """
-            ).format(s=sql.Identifier(silver_schema))
+            ).format(topic_expr=_safety_topic_sql(sql.SQL("kv.key")), s=sql.Identifier(silver_schema))
         )
 
     for orig_key, snake_col in _SAFETY_BASE_COLS:
         flat_status = f"{snake_col}__status"
         flat_desc = f"{snake_col}__description"
+        topic_expr = _safety_topic_sql(sql.Literal(orig_key))
         if snake_col in med_cols:
             parts.append(
                 sql.SQL(
                     """
                     SELECT
                         m.medicine_id,
-                        {itype} AS interaction_type,
+                        {itype} AS raw_key,
+                        {topic_expr} AS topic,
                         CASE WHEN jsonb_typeof(m.{scol}) = 'object' THEN m.{scol}->>'status' END AS status,
                         CASE
                             WHEN jsonb_typeof(m.{scol}) = 'object' THEN m.{scol}->>'description'
@@ -939,12 +974,14 @@ def _sync_safety_interactions(cur, silver_schema: str, gold_schema: str) -> dict
                         CASE
                             WHEN jsonb_typeof(m.{scol}) = 'object' THEN (m.{scol} - 'status' - 'description')
                             ELSE '{{}}'::jsonb
-                        END AS additional_data
+                        END AS additional_data,
+                        2 AS source_priority
                     FROM {s}.medicines m
                     WHERE m.{scol} IS NOT NULL AND m.{scol} <> 'null'::jsonb
                     """
                 ).format(
                     itype=sql.Literal(orig_key),
+                    topic_expr=topic_expr,
                     scol=sql.Identifier(snake_col),
                     s=sql.Identifier(silver_schema),
                 )
@@ -957,15 +994,18 @@ def _sync_safety_interactions(cur, silver_schema: str, gold_schema: str) -> dict
                     """
                     SELECT
                         m.medicine_id,
-                        {itype} AS interaction_type,
+                        {itype} AS raw_key,
+                        {topic_expr} AS topic,
                         {st_expr} AS status,
                         {ds_expr} AS description,
-                        '{{}}'::jsonb AS additional_data
+                        '{{}}'::jsonb AS additional_data,
+                        2 AS source_priority
                     FROM {s}.medicines m
                     WHERE ({st_expr} IS NOT NULL OR {ds_expr} IS NOT NULL)
                     """
                 ).format(
                     itype=sql.Literal(orig_key),
+                    topic_expr=topic_expr,
                     st_expr=st_expr,
                     ds_expr=ds_expr,
                     s=sql.Identifier(silver_schema),
@@ -984,16 +1024,73 @@ def _sync_safety_interactions(cur, silver_schema: str, gold_schema: str) -> dict
             WITH raw_safety AS (
                 {union_sql}
             ),
-            dedup AS (
-                SELECT DISTINCT ON (medicine_id, interaction_type)
+            ranked AS (
+                SELECT
                     medicine_id,
-                    interaction_type,
-                    status,
-                    description,
-                    COALESCE(additional_data, '{{}}'::jsonb) AS additional_data
+                    topic,
+                    raw_key,
+                    NULLIF(btrim(status), '') AS status,
+                    NULLIF(btrim(description), '') AS description,
+                    COALESCE(additional_data, '{{}}'::jsonb) AS additional_data,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY medicine_id, topic
+                        ORDER BY
+                            (NULLIF(btrim(status), '') IS NOT NULL) DESC,
+                            LENGTH(COALESCE(NULLIF(btrim(description), ''), '')) DESC,
+                            (COALESCE(additional_data, '{{}}'::jsonb) <> '{{}}'::jsonb) DESC,
+                            source_priority ASC,
+                            raw_key ASC
+                    ) AS rn
                 FROM raw_safety
-                WHERE interaction_type IS NOT NULL AND interaction_type <> ''
-                ORDER BY medicine_id, interaction_type
+                WHERE topic IS NOT NULL AND topic <> ''
+            ),
+            merged_meta AS (
+                SELECT
+                    r.medicine_id,
+                    r.topic,
+                    jsonb_agg(DISTINCT r.raw_key ORDER BY r.raw_key) AS source_keys,
+                    COALESCE(
+                        jsonb_object_agg(kv.key, kv.value ORDER BY r.rn DESC) FILTER (WHERE kv.key IS NOT NULL),
+                        '{{}}'::jsonb
+                    ) AS merged_extras,
+                    COALESCE(
+                        jsonb_agg(
+                            jsonb_build_object(
+                                'raw_key', r.raw_key,
+                                'status', r.status,
+                                'description', r.description
+                            )
+                            ORDER BY r.raw_key
+                        ) FILTER (
+                            WHERE r.rn > 1
+                              AND (
+                                  (r.status IS NOT NULL AND r.status IS DISTINCT FROM p.status)
+                                  OR (r.description IS NOT NULL AND r.description IS DISTINCT FROM p.description)
+                              )
+                        ),
+                        '[]'::jsonb
+                    ) AS alternate_variants
+                FROM ranked r
+                JOIN ranked p ON p.medicine_id = r.medicine_id AND p.topic = r.topic AND p.rn = 1
+                LEFT JOIN LATERAL jsonb_each(r.additional_data) AS kv(key, value) ON TRUE
+                GROUP BY r.medicine_id, r.topic
+            ),
+            dedup AS (
+                SELECT
+                    p.medicine_id,
+                    p.topic AS interaction_type,
+                    p.status,
+                    p.description,
+                    mm.merged_extras
+                    || jsonb_build_object('source_keys', mm.source_keys)
+                    || CASE
+                           WHEN jsonb_array_length(mm.alternate_variants) > 0
+                           THEN jsonb_build_object('alternate_variants', mm.alternate_variants)
+                           ELSE '{{}}'::jsonb
+                       END AS additional_data
+                FROM ranked p
+                JOIN merged_meta mm ON mm.medicine_id = p.medicine_id AND mm.topic = p.topic
+                WHERE p.rn = 1
             ),
             src AS (
                 SELECT
