@@ -39,7 +39,9 @@ def test_dagster_defs_structure():
     assert {s.name for s in (defs.sensors or [])} == {"r2_shards_sensor", "silver_to_gold_sensor"}
 
 
-def test_silver_job_single_partition_in_process_pass_and_high_error_fail(monkeypatch, tmp_path):
+def test_silver_job_single_partition_in_process_pass_and_high_error_fail(monkeypatch, tmp_path, caplog):
+    import logging
+    caplog.set_level(logging.INFO)
     for k in ("R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET_NAME", "DATABASE_URL"):
         monkeypatch.setenv(k, "dummy")
 
@@ -83,6 +85,7 @@ def test_silver_job_single_partition_in_process_pass_and_high_error_fail(monkeyp
             run_config={"ops": {"silver_postgres_medicines": {"config": {"use_r2_source": False, "json_path": str(part_file)}}}},
             raise_on_error=False,
         )
+    assert any(r.levelno == logging.WARNING and "quarantined 2" in r.message for r in caplog.records)
     evals_bad = res_bad.get_asset_check_evaluations()
     assert len(evals_bad) == 1
     assert evals_bad[0].passed is False

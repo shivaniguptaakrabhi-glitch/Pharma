@@ -1,5 +1,6 @@
 """Silver-stage partitioned Dagster asset and blocking check: R2 shards -> streaming dlt PostgreSQL."""
 
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,7 @@ from pharma_pipeline.resources import PostgresResource, R2Resource
 from silver.dlt_loader import run_dlt_silver
 
 SHARDS_PARTITIONS = StaticPartitionsDefinition([f"part_{i:02d}" for i in range(1, 11)])
+logger = logging.getLogger(__name__)
 
 
 class SilverRunConfig(Config):
@@ -83,10 +85,13 @@ def silver_postgres_medicines(
         meta["postgres_rows_written"] = stats["postgres_rows_written"]
         meta["postgres_total_rows"] = stats["postgres_total_rows"]
 
-    yield Output(stats, metadata=meta)
-
     ok = stats["normalized"]
     err = stats["errors"]
+    quarantined = stats.get("quarantined", err)
+    logger.info("Silver shard %s loaded: normalized=%d unchanged=%d", shard_id, ok, stats.get("unchanged", 0))
+    if quarantined > 0:
+        logger.warning("Silver shard %s quarantined %d records (errors=%d)", shard_id, quarantined, err)
+    yield Output(stats, metadata=meta)
     total = ok + err
     error_rate = (err / total) if total > 0 else 1.0
     passed = ok > 0 and error_rate < 0.05

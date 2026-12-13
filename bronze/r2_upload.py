@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import mimetypes
 import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -14,6 +15,7 @@ from botocore.config import Config
 from dotenv import load_dotenv
 
 load_dotenv()
+logger = logging.getLogger(__name__)
 
 TRANSFER_CONFIG = TransferConfig(
     multipart_threshold=16 * 1024 * 1024,
@@ -90,7 +92,7 @@ def upload_file_to_s3(local_path: Path, bucket: str, s3_key: str) -> str:
         Config=TRANSFER_CONFIG,
     )
     uri = f"s3://{bucket}/{s3_key}"
-    print(f"Uploaded file -> {uri}")
+    logger.info("Uploaded file -> %s", uri)
     return uri
 
 
@@ -144,7 +146,7 @@ def upload_images_to_s3(
             if fut.result():
                 uploaded += 1
 
-    print(f"Uploaded {uploaded} new images (local total: {len(files)}) -> s3://{bucket}/{prefix}/")
+    logger.info("Uploaded %d new images (local total: %d) -> s3://%s/%s/", uploaded, len(files), bucket, prefix)
     return uploaded
 
 
@@ -205,12 +207,13 @@ def upload_raw_html_to_s3(
         for fut in as_completed(futures):
             if fut.result():
                 uploaded += 1
-    print(f"Uploaded {uploaded} new raw HTML files (local total: {len(files)}) -> s3://{bucket}/{prefix}/")
+    logger.info("Uploaded %d new raw HTML files (local total: %d) -> s3://%s/%s/", uploaded, len(files), bucket, prefix)
     return uploaded
 
 
 def main() -> None:
     """Upload crawled JSON and downloaded images to Cloudflare R2 (S3-compatible)."""
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     parser = argparse.ArgumentParser(description="Upload Tata 1mg output JSON and images to Cloudflare R2.")
     parser.add_argument("--bucket", default=os.getenv("R2_BUCKET_NAME") or os.getenv("S3_BUCKET_NAME"))
     parser.add_argument("--prefix", default=os.getenv("R2_PREFIX") or os.getenv("S3_PREFIX", "tata-1mg"))

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import logging
 import os
 import re
 from pathlib import Path
@@ -14,6 +15,7 @@ from dotenv import load_dotenv
 from psycopg import sql
 
 load_dotenv()
+logger = logging.getLogger(__name__)
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
 
@@ -110,6 +112,7 @@ def apply_migrations(
 
 def main() -> None:
     """CLI entry point to apply Gold schema migrations."""
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     parser = argparse.ArgumentParser(description="Apply versioned SQL migrations for Gold PostgreSQL schema.")
     parser.add_argument("--pg-dsn", default=os.getenv("DATABASE_URL") or os.getenv("DESTINATION__POSTGRES__CREDENTIALS"))
     parser.add_argument("--gold-schema", default="gold")
@@ -119,7 +122,7 @@ def main() -> None:
         raise SystemExit("Missing Postgres DSN: set DATABASE_URL in .env or pass --pg-dsn.")
 
     res = apply_migrations(dsn=args.pg_dsn, gold_schema=args.gold_schema)
-    print("Gold migrations:", res)
+    logger.info("Gold migrations: %s", res)
 
 
 if __name__ == "__main__":

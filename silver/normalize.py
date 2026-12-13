@@ -6,6 +6,7 @@ import argparse
 import codecs
 import hashlib
 import json
+import logging
 import os
 import re
 from datetime import datetime, timedelta, timezone
@@ -20,6 +21,7 @@ from bronze.extractor import prune_empty
 from bronze.r2_upload import get_s3_client, list_existing_keys, upload_file_to_s3
 
 load_dotenv()
+logger = logging.getLogger(__name__)
 
 IST = timezone(timedelta(hours=5, minutes=30))
 _PREFIX_RE = re.compile(r"^[A-Za-z]\)\s*")
@@ -1025,11 +1027,16 @@ def run_pipeline(
     if s3_out_key and s3_bucket:
         upload_file_to_s3(output_path, s3_bucket, s3_out_key)
 
+    if err_count > 0:
+        logger.warning("Silver normalization completed with %d validation errors (ok=%d)", err_count, ok_count)
+    else:
+        logger.info("Silver normalization complete: normalized=%d, errors=0", ok_count)
     return {"normalized": ok_count, "errors": err_count}
 
 
 def main() -> None:
     """CLI entry point for Silver-layer parsing, normalization, and validation (no Postgres load)."""
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     parser = argparse.ArgumentParser(description="Normalize raw Tata 1mg JSON/JSONL using Pydantic.")
     parser.add_argument("--input", type=Path, default=Path("output/1mg_data.json"))
     parser.add_argument("--input-format", choices=("auto", "json", "jsonl"), default="auto")
@@ -1053,7 +1060,7 @@ def main() -> None:
         s3_out_key=args.s3_out_key,
         input_fmt=args.input_format,
     )
-    print(f"Done: normalized={stats['normalized']} | errors={stats['errors']} | output={args.output}")
+    logger.info("Done: normalized=%s | errors=%s | output=%s", stats["normalized"], stats["errors"], args.output)
 
 
 if __name__ == "__main__":

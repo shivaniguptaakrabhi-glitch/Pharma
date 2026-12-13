@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 from typing import Any
 
@@ -13,6 +14,7 @@ from psycopg import sql
 from gold.migrate import apply_migrations
 
 load_dotenv()
+logger = logging.getLogger(__name__)
 
 DEFAULT_API_READONLY_ROLE = "pharma_api_ro"
 
@@ -1813,6 +1815,7 @@ def check_gold_integrity(
 
 def main() -> None:
     """CLI entry point to run Gold schema migrations, incremental sync across 10 tables, and checks."""
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     parser = argparse.ArgumentParser(description="Incrementally sync all 10 normalized Gold tables from Silver.")
     parser.add_argument("--pg-dsn", default=os.getenv("DATABASE_URL") or os.getenv("DESTINATION__POSTGRES__CREDENTIALS"))
     parser.add_argument("--silver-schema", default="pharma")
@@ -1849,7 +1852,7 @@ def main() -> None:
         silver_schema=args.silver_schema,
         gold_schema=args.gold_schema,
     )
-    print("Synced Gold:", sync_res, role_res, check_res)
+    logger.info("Synced Gold: %s | role=%s | integrity=%s", sync_res, role_res, check_res)
     if not check_res["passed"]:
         raise SystemExit(f"Gold quality check failed: {check_res['violations']}")
 

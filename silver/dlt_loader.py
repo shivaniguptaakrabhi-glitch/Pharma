@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import uuid
 from datetime import datetime, timezone
@@ -20,6 +21,7 @@ from bronze.r2_upload import get_s3_client, list_existing_keys
 from silver.normalize import iter_local_records, iter_s3_records, normalize_record
 
 load_dotenv()
+logger = logging.getLogger(__name__)
 
 SILVER_SCHEMA_CONTRACT = {
     "tables": "evolve",
@@ -426,12 +428,20 @@ def run_dlt_silver(
     if dsn and destination == "postgres" and before_count is not None:
         stats.update(_get_postgres_merge_counts(dsn, dataset_name, loads_ids, before_count))
 
-    print(f"dlt load complete -> schema '{dataset_name}': {stats}")
+    if stats.get("quarantined", 0) > 0 or stats.get("errors", 0) > 0:
+        logger.warning(
+            "Quarantined %d failed records in schema '%s' (validation errors=%d)",
+            stats.get("quarantined", 0),
+            dataset_name,
+            stats.get("errors", 0),
+        )
+    logger.info("dlt load complete -> schema '%s': %s", dataset_name, stats)
     return stats
 
 
 def main() -> None:
     """CLI entry point for the Silver dlt -> PostgreSQL load."""
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     parser = argparse.ArgumentParser(description="Stream normalized Tata 1mg data into PostgreSQL (pharma_db.pharma) via dlt.")
     parser.add_argument("--s3-bucket", default=os.getenv("R2_BUCKET_NAME") or os.getenv("S3_BUCKET_NAME"))
     parser.add_argument("--s3-key", default=None, help="R2/S3 key to stream (e.g. tata-1mg/1mg_data.json).")

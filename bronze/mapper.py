@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import logging
 from collections import Counter
 from urllib.parse import urlparse
 
@@ -15,6 +16,7 @@ DEFAULT_SOURCE = "sitemap+cc+wayback+robots+feed+homepage"
 DEFAULT_MAX_URLS = -1
 DEFAULT_CONCURRENCY = 10
 DEFAULT_SOURCE_TIMEOUT = 1800
+logger = logging.getLogger(__name__)
 
 
 def is_required_url(url: str) -> bool:
@@ -57,17 +59,17 @@ async def map_required_urls(
     async with DomainMapper() as mapper:
         results = await mapper.scan(domain, config=config)
 
-    print(f"Found {len(results)} total URLs")
-    print(Counter(r.get("source") for r in results))
+    logger.info("Found %d total URLs | sources=%s", len(results), dict(Counter(r.get("source") for r in results)))
 
     filtered = filter_mapped_urls(results)
     section_counts = Counter(urlparse(u).path.strip("/").split("/")[0] for u in filtered)
-    print(f"Filtered to {len(filtered)} required URLs: {dict(section_counts)}")
+    logger.info("Filtered to %d required URLs: %s", len(filtered), dict(section_counts))
     return filtered
 
 
 def main() -> None:
     """CLI entry point to map and preview filtered Tata 1mg URLs."""
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     parser = argparse.ArgumentParser(description="Map and filter Tata 1mg URLs in memory.")
     parser.add_argument("--domain", default=TARGET_DOMAIN)
     parser.add_argument("--source", default=DEFAULT_SOURCE)
@@ -85,7 +87,7 @@ def main() -> None:
             source_timeout=args.source_timeout,
         )
     )
-    print("Sample URLs:", urls[:5])
+    logger.info("Sample URLs: %s", urls[:5])
 
 
 if __name__ == "__main__":

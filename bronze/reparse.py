@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import logging
 import os
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,7 @@ from bronze.extractor import extract_1mg_record
 from bronze.r2_upload import get_s3_client
 
 load_dotenv()
+logger = logging.getLogger(__name__)
 
 
 def infer_source_url(html_text: str, filename: str) -> str:
@@ -109,6 +111,7 @@ def reparse_from_r2(
 
 
 def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     parser = argparse.ArgumentParser(description="Rebuild Bronze records from saved .html.gz raw HTML files.")
     parser.add_argument("--raw-dir", type=Path, default=Path("output/raw"))
     parser.add_argument("--from-r2", action="store_true", help="Read .html.gz files from R2 <prefix>/raw/ instead of local disk.")
@@ -125,7 +128,7 @@ def main() -> None:
     else:
         stats = reparse_local_dir(args.raw_dir, args.output, fmt=args.format)
 
-    print("Reparse complete:", stats)
+    logger.info("Reparse complete: %s", stats)
 
 
 if __name__ == "__main__":

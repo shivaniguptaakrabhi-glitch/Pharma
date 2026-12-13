@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import gzip
 import json
+import logging
 import sqlite3
 import time
 import zlib
@@ -26,6 +27,7 @@ DEFAULT_HEADERS = {
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     "Accept-Language": "en-US,en;q=0.9",
 }
+logger = logging.getLogger(__name__)
 
 
 def init_state_db(db_path: Path) -> sqlite3.Connection:
@@ -227,7 +229,7 @@ async def run_urls(
     conn = init_state_db(state_db)
     pending = filter_pending_urls(urls, conn, limit)
     if not pending:
-        print("No pending URLs to crawl.")
+        logger.info("No pending URLs to crawl.")
         conn.close()
         return
 
@@ -235,7 +237,7 @@ async def run_urls(
         images_dir.mkdir(parents=True, exist_ok=True)
     if html_dir is not None:
         html_dir.mkdir(parents=True, exist_ok=True)
-    print(f"Pending URLs: {len(pending)} | concurrency={concurrency} | format={fmt} | output={output_path}")
+    logger.info("Pending URLs: %d | concurrency=%d | format=%s | output=%s", len(pending), concurrency, fmt, output_path)
     sem = asyncio.Semaphore(concurrency)
     counts = {"ok": 0, "other": 0}
     start = time.monotonic()
@@ -273,7 +275,7 @@ async def run_urls(
                     else:
                         counts["other"] += 1
                         if status == "blocked_captcha":
-                            print(f"Stopped: anti-bot/CAPTCHA detected on {u}")
+                            logger.warning("Stopped: anti-bot/CAPTCHA detected on %s", u)
                             conn.commit()
                             return
 
@@ -281,14 +283,19 @@ async def run_urls(
                 conn.commit()
                 elapsed = max(time.monotonic() - start, 0.001)
                 done_total = counts["ok"] + counts["other"]
-                print(
-                    f"Progress: {done_total}/{len(pending)} | ok={counts['ok']} | skipped/err={counts['other']} | {done_total / elapsed:.1f} urls/s"
+                logger.info(
+                    "Progress: %d/%d | ok=%d | skipped/err=%d | %.1f urls/s",
+                    done_total,
+                    len(pending),
+                    counts["ok"],
+                    counts["other"],
+                    done_total / elapsed,
                 )
     finally:
         writer.close()
         conn.close()
 
-    print(f"Finished: ok={counts['ok']}, skipped/err={counts['other']}")
+    logger.info("Finished: ok=%d, skipped/err=%d", counts["ok"], counts["other"])
 
 
 async def run_mapped_crawl(
@@ -321,7 +328,7 @@ async def run_mapped_crawl(
     if total_shards > 1:
         target = shard_index - 1
         urls = [u for u in urls if (zlib.crc32(u.encode("utf-8")) % total_shards) == target]
-        print(f"Shard {shard_index}/{total_shards} selected {len(urls)} URLs")
+        logger.info("Shard %d/%d selected %d URLs", shard_index, total_shards, len(urls))
 
     await run_urls(
         urls=urls,
@@ -345,12 +352,13 @@ async def run_single(url: str, images_dir: Path | None = None, html_dir: Path | 
         html_dir.mkdir(parents=True, exist_ok=True)
     async with httpx.AsyncClient(headers=DEFAULT_HEADERS, timeout=20.0) as client:
         _, status, code, record = await fetch_and_extract(client, url, images_dir=images_dir, html_dir=html_dir)
-    print(f"Status: {status} (HTTP {code})")
+    logger.info("Status: %s (HTTP %s)", status, code)
     if record is not None:
-        print(json.dumps(record, indent=2, ensure_ascii=False))
+        logger.info(json.dumps(record, indent=2, ensure_ascii=False))
 
 
 def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     parser = argparse.ArgumentParser(description="Tata 1mg combined drugs+generics JSON crawler.")
     parser.add_argument("--url", help="Crawl and print a single Tata 1mg URL.")
     parser.add_argument("--output", type=Path, default=None)

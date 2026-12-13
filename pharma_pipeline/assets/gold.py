@@ -1,5 +1,6 @@
 """Gold-stage Dagster assets and blocking integrity checks across 10 normalized tables."""
 
+import logging
 from typing import Any
 
 from dagster import (
@@ -23,6 +24,8 @@ from gold.build_tables import (
 )
 from pharma_pipeline.assets.silver import silver_postgres_medicines
 from pharma_pipeline.resources import PostgresResource
+
+logger = logging.getLogger(__name__)
 
 
 class GoldSyncConfig(Config):
@@ -71,6 +74,14 @@ def gold_medicines(
             "schema": MetadataValue.text(result["schema"]),
         }
     )
+    logger.info(
+        "Gold medicines synced (%s): inserted=%s updated=%s deleted=%s total=%s",
+        result["schema"],
+        result["inserted"],
+        result["updated"],
+        result["deleted"],
+        result["row_count"],
+    )
     return result
 
 
@@ -98,6 +109,7 @@ def gold_child_tables(
             ),
         }
     )
+    logger.info("Gold child tables synced (%s)", result["schema"])
     return result
 
 
