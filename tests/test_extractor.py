@@ -41,6 +41,10 @@ def test_extract_dolo_650_html():
     assert "l_watermark_" not in img
     assert "hx2gxivwmeoxxxsc1hix" not in img
 
+    assert record["if_miss"].startswith("If you miss a dose of Dolo 650 Tablet")
+    assert record["overdose_information"].startswith("Overdose may cause serious harm")
+    assert record["country_of_origin"] == "India"
+
     _assert_no_empty_values(record)
 
 
@@ -52,6 +56,7 @@ def test_extract_apmol_skips_placeholder_images():
     assert record["medicine_id"] == "1mg_drug_557944"
     assert record["medicineName"] == "Apmol 650mg Tablet"
     assert record["mrp"] == 18.75
+    assert record["country_of_origin"] == "India"
     assert "product_image_url" not in record
     assert "product_images" not in record
 

@@ -254,6 +254,47 @@ def _extract_mrp(dynamic_data: dict[str, Any], ld: dict[str, Any]) -> tuple[floa
     return None, currency
 
 
+_COUNTRY_ORIGIN_RE = re.compile(r"country\s+of\s+origin\s*:\s*([^\r\n]+)", re.I)
+
+
+def _extract_heading_subsection(html_text: str | None, keyword: str) -> str | None:
+    """Extract paragraph/text content directly following a matching HTML subheading."""
+    if not html_text or not isinstance(html_text, str):
+        return None
+    soup = BeautifulSoup(html_text, "html.parser")
+    heading_tags = {"h1", "h2", "h3", "h4", "h5", "h6"}
+    for h in soup.find_all(heading_tags):
+        if keyword in h.get_text(" ", strip=True).lower():
+            parts: list[str] = []
+            for sib in h.next_siblings:
+                name = getattr(sib, "name", None)
+                if name in heading_tags:
+                    break
+                text = sib.get_text(" ", strip=True) if hasattr(sib, "get_text") else str(sib).strip()
+                if text:
+                    parts.append(text)
+            cleaned = _WS_RE.sub(" ", " ".join(parts)).strip()
+            return cleaned or None
+    return None
+
+
+def _extract_country_of_origin(footnotes_data: Any) -> str | None:
+    """Extract Country of origin from dynamicData.footnotesData Vendor Details entries."""
+    if not isinstance(footnotes_data, dict):
+        return None
+    for entry in footnotes_data.get("footnoteData") or []:
+        if not isinstance(entry, dict):
+            continue
+        display_html = entry.get("displayText") or ""
+        text_lines = html.unescape(_TAG_RE.sub(" ", re.sub(r"<br\s*/?>", "\n", str(display_html), flags=re.I)))
+        match = _COUNTRY_ORIGIN_RE.search(text_lines)
+        if match:
+            val = _WS_RE.sub(" ", match.group(1)).strip()
+            if val:
+                return val
+    return None
+
+
 def _extract_drug_record(url: str, state: dict[str, Any], ld: dict[str, Any]) -> dict[str, Any]:
     dp = state.get("drugPageReducer") or {}
     st = dp.get("staticData") or {}
@@ -363,13 +404,18 @@ def _extract_drug_record(url: str, state: dict[str, Any], ld: dict[str, Any]) ->
     if not food_interactions and ld.get("foodWarning"):
         food_interactions = [{"factor": "Food", "advice": clean_text(ld.get("foodWarning"))}]
 
-    # Missed dose from FAQs if present
+    # Missed dose & Overdose from FAQ / Dosage HTML subsections
+    dosage_html = (st.get("dosage") or {}).get("content")
     if_miss = None
     for q in (st.get("faq") or {}).get("questionsData") or []:
         if isinstance(q, dict) and "miss" in (q.get("question") or "").lower():
             if_miss = clean_text(q.get("answer"))
             if if_miss:
                 break
+    if not if_miss:
+        if_miss = _extract_heading_subsection(dosage_html, "missed dose")
+    overdose_information = _extract_heading_subsection(dosage_html, "overdose")
+    country_of_origin = _extract_country_of_origin(dy.get("footnotesData"))
 
     storage_text = clean_text(((sku.get("storage_condition") or {}).get("display_text")) or gen_attrs.get("Storage"))
     storage_flags = parse_storage_flags(storage_text)
@@ -424,6 +470,7 @@ def _extract_drug_record(url: str, state: dict[str, Any], ld: dict[str, Any]) ->
         "mechanism_of_action": clean_text((st.get("howWorks") or {}).get("content")) or clean_text(ld.get("mechanismOfAction")),
         "how_to_use": clean_text((st.get("howToUse") or {}).get("content")),
         "if_miss": if_miss,
+        "overdose_information": overdose_information,
         "fact_box": fact_attrs,
         "warnings_and_precautions": clean_list_items((st.get("quickTips") or {}).get("content")),
         "safety_advise": safety_map,
@@ -446,6 +493,7 @@ def _extract_drug_record(url: str, state: dict[str, Any], ld: dict[str, Any]) ->
         "manufacturer_address": mfr.get("address") or mkt.get("address"),
         "marketer_name": mkt.get("name") or gen_attrs.get("Marketer"),
         "marketer_address": mkt.get("address"),
+        "country_of_origin": country_of_origin,
         "mrp": mrp,
         "price_currency": currency if mrp is not None else None,
         "price_per_unit": price_per_unit,
