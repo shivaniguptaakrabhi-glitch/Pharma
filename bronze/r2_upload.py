@@ -169,6 +169,46 @@ def upload_shards_to_s3(
     return uploaded_keys
 
 
+def upload_raw_html_to_s3(
+    raw_dir: Path,
+    bucket: str,
+    prefix: str = "tata-1mg/raw",
+    max_workers: int = 32,
+    skip_existing: bool = True,
+) -> int:
+    """Upload gzipped raw HTML files (<medicine_id>.html.gz) concurrently to <prefix>/raw/."""
+    if not raw_dir.exists():
+        return 0
+    files = sorted(p for p in raw_dir.iterdir() if p.is_file() and p.name.endswith(".html.gz"))
+    if not files:
+        return 0
+
+    s3 = get_s3_client()
+    s3.head_bucket(Bucket=bucket)
+    existing_keys = list_existing_keys(s3, bucket, prefix) if skip_existing else set()
+
+    def _upload_one_raw(path: Path) -> bool:
+        key = f"{prefix.rstrip('/')}/{path.name}"
+        if key in existing_keys:
+            return False
+        s3.upload_file(
+            Filename=str(path),
+            Bucket=bucket,
+            Key=key,
+            ExtraArgs={"ContentType": "application/gzip"},
+        )
+        return True
+
+    uploaded = 0
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        futures = [pool.submit(_upload_one_raw, p) for p in files]
+        for fut in as_completed(futures):
+            if fut.result():
+                uploaded += 1
+    print(f"Uploaded {uploaded} new raw HTML files (local total: {len(files)}) -> s3://{bucket}/{prefix}/")
+    return uploaded
+
+
 def main() -> None:
     """Upload crawled JSON and downloaded images to Cloudflare R2 (S3-compatible)."""
     parser = argparse.ArgumentParser(description="Upload Tata 1mg output JSON and images to Cloudflare R2.")
@@ -177,6 +217,7 @@ def main() -> None:
     parser.add_argument("--json-path", type=Path, default=Path("output/1mg_data.json"))
     parser.add_argument("--shards-dir", type=Path, default=None, help="Directory containing part_XX.json shards.")
     parser.add_argument("--images-dir", type=Path, default=Path("output/images"))
+    parser.add_argument("--raw-dir", type=Path, default=Path("output/raw"), help="Directory of saved .html.gz files.")
     parser.add_argument("--s3-key", default=None, help="Explicit R2/S3 key for --json-path (defaults to <prefix>/<filename>).")
     parser.add_argument("--workers", type=int, default=32)
     args = parser.parse_args()
@@ -194,6 +235,12 @@ def main() -> None:
         args.images_dir,
         bucket=args.bucket,
         prefix=f"{base_prefix}/images",
+        max_workers=args.workers,
+    )
+    upload_raw_html_to_s3(
+        args.raw_dir,
+        bucket=args.bucket,
+        prefix=f"{base_prefix}/raw",
         max_workers=args.workers,
     )
 

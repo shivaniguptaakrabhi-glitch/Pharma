@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import gzip
 import json
 import sqlite3
 import time
@@ -89,12 +90,31 @@ async def download_image_if_requested(
         pass
 
 
+def save_raw_html_if_requested(
+    html_dir: Path | None,
+    record: dict,
+    html_text: str,
+) -> Path | None:
+    """Persist gzip-compressed raw HTML keyed by medicine_id when --save-html is enabled."""
+    if html_dir is None:
+        return None
+    med_id = record.get("medicine_id")
+    if not med_id or not html_text:
+        return None
+    html_dir.mkdir(parents=True, exist_ok=True)
+    target = html_dir / f"{med_id}.html.gz"
+    with gzip.open(target, "wb") as gz:
+        gz.write(html_text.encode("utf-8"))
+    return target
+
+
 async def fetch_and_extract(
     client: httpx.AsyncClient,
     url: str,
     retries: int = 3,
     delay: float = 0.0,
     images_dir: Path | None = None,
+    html_dir: Path | None = None,
 ) -> tuple[str, str, int | None, dict | None]:
     """Fetch one URL with retries and extract pruned Tata 1mg schema dict."""
     if delay > 0:
@@ -113,6 +133,7 @@ async def fetch_and_extract(
                 record = extract_1mg_record(url, text)
                 if record is not None:
                     await download_image_if_requested(client, record, images_dir)
+                    save_raw_html_if_requested(html_dir, record, text)
                     return url, "ok", resp.status_code, record
                 return url, "parse_empty", resp.status_code, None
 
@@ -200,6 +221,7 @@ async def run_urls(
     retries: int,
     fmt: str,
     images_dir: Path | None = None,
+    html_dir: Path | None = None,
 ) -> None:
     """Run resumable async crawl over an in-memory list of mapped URLs."""
     conn = init_state_db(state_db)
@@ -211,6 +233,8 @@ async def run_urls(
 
     if images_dir is not None:
         images_dir.mkdir(parents=True, exist_ok=True)
+    if html_dir is not None:
+        html_dir.mkdir(parents=True, exist_ok=True)
     print(f"Pending URLs: {len(pending)} | concurrency={concurrency} | format={fmt} | output={output_path}")
     sem = asyncio.Semaphore(concurrency)
     counts = {"ok": 0, "other": 0}
@@ -224,7 +248,12 @@ async def run_urls(
             async def worker(target_url: str) -> tuple[str, str, int | None, dict | None]:
                 async with sem:
                     return await fetch_and_extract(
-                        client, target_url, retries=retries, delay=delay, images_dir=images_dir
+                        client,
+                        target_url,
+                        retries=retries,
+                        delay=delay,
+                        images_dir=images_dir,
+                        html_dir=html_dir,
                     )
 
             batch_size = max(concurrency * 10, 50)
@@ -271,6 +300,7 @@ async def run_mapped_crawl(
     retries: int,
     fmt: str,
     images_dir: Path | None = None,
+    html_dir: Path | None = None,
     map_source: str = "sitemap+cc+wayback+robots+feed+homepage",
     map_concurrency: int = 10,
     map_timeout: int = 1800,
@@ -303,15 +333,18 @@ async def run_mapped_crawl(
         retries=retries,
         fmt=fmt,
         images_dir=images_dir,
+        html_dir=html_dir,
     )
 
 
-async def run_single(url: str, images_dir: Path | None = None) -> None:
+async def run_single(url: str, images_dir: Path | None = None, html_dir: Path | None = None) -> None:
     """Fetch a single URL and print its extracted JSON (omitting empty fields)."""
     if images_dir is not None:
         images_dir.mkdir(parents=True, exist_ok=True)
+    if html_dir is not None:
+        html_dir.mkdir(parents=True, exist_ok=True)
     async with httpx.AsyncClient(headers=DEFAULT_HEADERS, timeout=20.0) as client:
-        _, status, code, record = await fetch_and_extract(client, url, images_dir=images_dir)
+        _, status, code, record = await fetch_and_extract(client, url, images_dir=images_dir, html_dir=html_dir)
     print(f"Status: {status} (HTTP {code})")
     if record is not None:
         print(json.dumps(record, indent=2, ensure_ascii=False))
@@ -331,12 +364,15 @@ def main() -> None:
     parser.add_argument("--retries", type=int, default=3)
     parser.add_argument("--download-images", action="store_true", help="Also download unwatermarked product images locally.")
     parser.add_argument("--images-dir", type=Path, default=Path("output/images"), help="Directory for downloaded images.")
+    parser.add_argument("--save-html", action="store_true", help="Opt-in: save gzip-compressed raw HTML keyed by medicine_id.")
+    parser.add_argument("--html-dir", type=Path, default=Path("output/raw"), help="Directory for saved .html.gz files.")
     parser.add_argument("--map-source", default="sitemap+cc+wayback+robots+feed+homepage")
     parser.add_argument("--map-concurrency", type=int, default=10)
     parser.add_argument("--map-timeout", type=int, default=1800)
     args = parser.parse_args()
 
     images_dir = args.images_dir if args.download_images else None
+    html_dir = args.html_dir if args.save_html else None
     if args.total_shards > 1:
         default_output = Path(f"output/shards/part_{args.shard_index:02d}.json")
         default_state = Path(f"output/crawl_state_part_{args.shard_index:02d}.sqlite")
@@ -347,7 +383,7 @@ def main() -> None:
     state_db = args.state_db or default_state
 
     if args.url:
-        asyncio.run(run_single(args.url, images_dir=images_dir))
+        asyncio.run(run_single(args.url, images_dir=images_dir, html_dir=html_dir))
     else:
         asyncio.run(
             run_mapped_crawl(
@@ -359,6 +395,7 @@ def main() -> None:
                 retries=args.retries,
                 fmt=args.format,
                 images_dir=images_dir,
+                html_dir=html_dir,
                 map_source=args.map_source,
                 map_concurrency=args.map_concurrency,
                 map_timeout=args.map_timeout,
