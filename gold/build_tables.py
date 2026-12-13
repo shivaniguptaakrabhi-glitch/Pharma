@@ -201,6 +201,27 @@ def _uuid_sql(expr: sql.Composable) -> sql.Composed:
     ).format(expr=expr)
 
 
+def _list_order_expr(cols: set[str], alias: str, offset: int = 0) -> sql.Composed:
+    """Resolve DLT child list ordering column (_dlt_list_idx, or legacy _dlt_list_index)."""
+    idx_col = "_dlt_list_idx" if "_dlt_list_idx" in cols else ("_dlt_list_index" if "_dlt_list_index" in cols else None)
+    a = sql.Identifier(alias)
+    fallback = (
+        sql.SQL("ROW_NUMBER() OVER (PARTITION BY m.medicine_id ORDER BY {a}._dlt_id)::integer").format(a=a)
+        if offset == 1
+        else sql.SQL("(ROW_NUMBER() OVER (PARTITION BY m.medicine_id ORDER BY {a}._dlt_id) - 1 + {off})::integer").format(
+            a=a, off=sql.Literal(offset)
+        )
+    )
+    if idx_col is None:
+        return fallback
+    col_expr = (
+        sql.SQL("{a}.{c}::integer + {off}").format(a=a, c=sql.Identifier(idx_col), off=sql.Literal(offset))
+        if offset
+        else sql.SQL("{a}.{c}::integer").format(a=a, c=sql.Identifier(idx_col))
+    )
+    return sql.SQL("COALESCE({col_expr}, {fallback})").format(col_expr=col_expr, fallback=fallback)
+
+
 def _extra_jsonb_sql(cols: set[str], known_cols: set[str], alias: str) -> sql.Composed:
     """Build a JSONB object from any unknown/evolved columns in `cols` (handles >45 cols cleanly)."""
     extra_cols = sorted(c for c in cols if c not in known_cols and not c.startswith("_dlt_"))
@@ -533,11 +554,7 @@ def _sync_simple_text_child(
 
     parts: list[sql.Composable] = []
     if has_child:
-        order_expr = (
-            sql.SQL("COALESCE(c._dlt_list_index, (ROW_NUMBER() OVER (PARTITION BY m.medicine_id ORDER BY c._dlt_id) - 1)::integer)")
-            if "_dlt_list_index" in child_cols
-            else sql.SQL("(ROW_NUMBER() OVER (PARTITION BY m.medicine_id ORDER BY c._dlt_id) - 1)::integer")
-        )
+        order_expr = _list_order_expr(child_cols, "c")
         parts.append(
             sql.SQL(
                 """
@@ -649,11 +666,7 @@ def _sync_ingredients(cur, silver_schema: str, gold_schema: str) -> dict[str, in
         "ingredient_unit",
     }
     extra_expr = _extra_jsonb_sql(cols, known, "i")
-    order_expr = (
-        sql.SQL("COALESCE(i._dlt_list_index, (ROW_NUMBER() OVER (PARTITION BY m.medicine_id ORDER BY i._dlt_id) - 1)::integer)")
-        if "_dlt_list_index" in cols
-        else sql.SQL("(ROW_NUMBER() OVER (PARTITION BY m.medicine_id ORDER BY i._dlt_id) - 1)::integer")
-    )
+    order_expr = _list_order_expr(cols, "i")
     raw_candidates = [
         sql.SQL("i.{}").format(sql.Identifier(c))
         for c in ("ingredient_strength_raw", "ingredient_strength")
@@ -776,11 +789,7 @@ def _sync_dict_interaction_child(
 
     known = {primary_name_col, "severity", "route", "effect", "advice"}
     extra_expr = _extra_jsonb_sql(cols, known, "d")
-    order_expr = (
-        sql.SQL("COALESCE(d._dlt_list_index, (ROW_NUMBER() OVER (PARTITION BY m.medicine_id ORDER BY d._dlt_id) - 1)::integer)")
-        if "_dlt_list_index" in cols
-        else sql.SQL("(ROW_NUMBER() OVER (PARTITION BY m.medicine_id ORDER BY d._dlt_id) - 1)::integer")
-    )
+    order_expr = _list_order_expr(cols, "d")
     pk_expr = _uuid_sql(sql.SQL("{pfx} || sr.medicine_id || ':' || sr.interaction_order::text").format(pfx=sql.Literal(f"{uid_prefix}:")))
 
     route_sel = (
@@ -1060,11 +1069,7 @@ def _sync_images(cur, silver_schema: str, gold_schema: str) -> dict[str, int]:
             )
         )
     if has_list:
-        order_expr = (
-            sql.SQL("COALESCE(pi._dlt_list_index + 1, ROW_NUMBER() OVER (PARTITION BY m.medicine_id ORDER BY pi._dlt_id)::integer)")
-            if "_dlt_list_index" in img_cols
-            else sql.SQL("ROW_NUMBER() OVER (PARTITION BY m.medicine_id ORDER BY pi._dlt_id)::integer")
-        )
+        order_expr = _list_order_expr(img_cols, "pi", offset=1)
         parts.append(
             sql.SQL(
                 """

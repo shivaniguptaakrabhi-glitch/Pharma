@@ -1,7 +1,10 @@
 """Gold 10-table migrations, completeness gate, child reconciliation, queries, and checks."""
 
+import json
 import os
+import tempfile
 from datetime import datetime, timezone
+from pathlib import Path
 from unittest.mock import patch
 
 import psycopg
@@ -17,6 +20,7 @@ from gold.build_tables import (
 )
 from gold.migrate import apply_migrations, list_migration_files, render_migration_sql
 from gold.queries import decode_cursor, encode_cursor, get_medicine_by_id, get_medicine_by_uuid, search_medicines
+from silver.dlt_loader import run_dlt_silver
 
 
 class _FakeCursor:
@@ -164,7 +168,7 @@ def _make_state(silver_rows=10, integrity_row=None, gold_tables=None):
             "medicines__ingredients": [
                 "_dlt_id",
                 "_dlt_parent_id",
-                "_dlt_list_index",
+                "_dlt_list_idx",
                 "ingredient_name",
                 "ingredient_slug",
                 "ingredient_strength_raw",
@@ -172,12 +176,12 @@ def _make_state(silver_rows=10, integrity_row=None, gold_tables=None):
                 "strength_unit",
                 "cas_number",
             ],
-            "medicines__use_of": ["_dlt_id", "_dlt_parent_id", "_dlt_list_index", "value"],
-            "medicines__warnings_and_precautions": ["_dlt_id", "_dlt_parent_id", "_dlt_list_index", "value"],
-            "medicines__common_side_effect": ["_dlt_id", "_dlt_parent_id", "_dlt_list_index", "value"],
-            "medicines__drug_drug_interactions": ["_dlt_id", "_dlt_parent_id", "_dlt_list_index", "drug", "severity", "route", "effect", "advice", "extra_ref"],
-            "medicines__food_interactions": ["_dlt_id", "_dlt_parent_id", "_dlt_list_index", "factor", "severity", "effect", "advice"],
-            "medicines__product_images": ["_dlt_id", "_dlt_parent_id", "_dlt_list_index", "value"],
+            "medicines__use_of": ["_dlt_id", "_dlt_parent_id", "_dlt_list_idx", "value"],
+            "medicines__warnings_and_precautions": ["_dlt_id", "_dlt_parent_id", "_dlt_list_idx", "value"],
+            "medicines__common_side_effect": ["_dlt_id", "_dlt_parent_id", "_dlt_list_idx", "value"],
+            "medicines__drug_drug_interactions": ["_dlt_id", "_dlt_parent_id", "_dlt_list_idx", "drug", "severity", "route", "effect", "advice", "extra_ref"],
+            "medicines__food_interactions": ["_dlt_id", "_dlt_parent_id", "_dlt_list_idx", "factor", "severity", "effect", "advice"],
+            "medicines__product_images": ["_dlt_id", "_dlt_parent_id", "_dlt_list_idx", "value"],
         },
         "integrity_row": integrity_row
         or (silver_rows, silver_rows, 0, 0, 0, 0, silver_rows, 0, 0, 0, 0),
@@ -290,6 +294,7 @@ def test_gold_10_table_incremental_sync_and_completeness_gate():
     assert "custom_evolved_col" in all_sql
     assert "cas_number" in all_sql
     assert "extra_ref" in all_sql
+    assert "_dlt_list_idx" in all_sql
     assert 'WHERE "gold".medicines.row_hash IS DISTINCT FROM EXCLUDED.row_hash' in all_sql
     assert 'WHERE "gold".medicine_ingredients.row_hash IS DISTINCT FROM EXCLUDED.row_hash' in all_sql
     assert 'WHERE "gold".medicine_parties.row_hash IS DISTINCT FROM EXCLUDED.row_hash' in all_sql
@@ -423,4 +428,77 @@ def test_gold_10_tables_live_postgres():
                 cur.execute(f"DROP SCHEMA IF EXISTS {silver_schema} CASCADE")
                 cur.execute(f"REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM {role_name}")
                 cur.execute(f"DROP ROLE IF EXISTS {role_name}")
+            conn.commit()
+
+
+@pytest.mark.skipif(not _live_pg_dsn(), reason="Set TEST_DATABASE_URL or DATABASE_URL for live Postgres tests")
+def test_gold_list_order_matches_dlt_silver_source_order(tmp_path):
+    dsn = _live_pg_dsn()
+    assert dsn is not None
+    silver_schema = "test_silver_order"
+    gold_schema = "test_gold_order"
+
+    sample_path = Path("output/1mg_data.json")
+    src_records = json.loads(sample_path.read_text(encoding="utf-8"))[:20]
+    tmp_json = tmp_path / "sample20.json"
+    tmp_json.write_text(json.dumps(src_records), encoding="utf-8")
+
+    with psycopg.connect(dsn) as conn:
+        conn.execute(f"DROP SCHEMA IF EXISTS {gold_schema} CASCADE; DROP SCHEMA IF EXISTS {silver_schema} CASCADE;")
+        conn.commit()
+
+    try:
+        run_dlt_silver(
+            input_path=tmp_json,
+            errors_path=tmp_path / "errs.jsonl",
+            dataset_name=silver_schema,
+            pg_dsn=dsn,
+            pipelines_dir=str(tmp_path / "dlt"),
+        )
+        sync_all_gold_tables(dsn, silver_schema=silver_schema, gold_schema=gold_schema)
+
+        with psycopg.connect(dsn) as conn:
+            with conn.cursor() as cur:
+                for rec in src_records:
+                    mid = rec["medicine_id"]
+
+                    expected_ings = [i["ingredient_name"] for i in (rec.get("ingredients") or [])]
+                    got_ings = [
+                        r[0]
+                        for r in cur.execute(
+                            f"SELECT ingredient_name FROM {gold_schema}.medicine_ingredients WHERE medicine_id=%s ORDER BY ingredient_order",
+                            (mid,),
+                        ).fetchall()
+                    ]
+                    assert got_ings == expected_ings
+
+                    for raw_k, gold_tbl, ord_col, txt_col in (
+                        ("use_of", "medicine_uses", "use_order", "use_text"),
+                        ("warnings_and_precautions", "medicine_warnings", "warning_order", "warning_text"),
+                        ("common_side_effect", "medicine_side_effects", "side_effect_order", "side_effect_text"),
+                    ):
+                        exp = rec.get(raw_k) or []
+                        if isinstance(exp, str):
+                            exp = [exp]
+                        got = [
+                            r[0]
+                            for r in cur.execute(
+                                f"SELECT {txt_col} FROM {gold_schema}.{gold_tbl} WHERE medicine_id=%s ORDER BY {ord_col}",
+                                (mid,),
+                            ).fetchall()
+                        ]
+                        assert got == exp
+
+                    expected_ddi = [d["drug"] for d in (rec.get("drug_drug_interactions") or [])]
+                    got_ddi = [
+                        r[0]
+                        for r in cur.execute(
+                            f"SELECT drug FROM {gold_schema}.medicine_drug_interactions WHERE medicine_id=%s ORDER BY interaction_order",
+                            (mid,),
+                        ).fetchall()
+                    ]
+                    assert got_ddi == expected_ddi
+    finally:
+        with psycopg.connect(dsn) as conn:
+            conn.execute(f"DROP SCHEMA IF EXISTS {gold_schema} CASCADE; DROP SCHEMA IF EXISTS {silver_schema} CASCADE;")
             conn.commit()
