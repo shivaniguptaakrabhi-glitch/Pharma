@@ -404,6 +404,7 @@ def run_dlt_silver(
     os.environ["EXTRACT__NEXT_ITEM_MODE"] = "fifo"
 
     pipeline = dlt.pipeline(**pipeline_kwargs)
+    pipeline.drop_pending_packages()
     meds_res, quarantine_res = make_silver_resources(
         stream,
         errors_path=errors_path,

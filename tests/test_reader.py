@@ -724,3 +724,94 @@ def test_run_dlt_silver_preserves_all_quarantined_rows_across_multiple_hash_chun
                 conn.execute(f"DROP SCHEMA IF EXISTS {pg_schema} CASCADE")
                 conn.commit()
 
+
+def test_failed_load_drops_pending_packages_before_next_shard_and_retry(tmp_path, monkeypatch):
+    import os
+    import dlt as _dlt
+
+    shard_b_recs = [{"medicine_id": f"1mg_b_{i}", "medicineName": f"Med B {i}", "medicine_type": "rx"} for i in range(5)]
+    shard_c_recs = [{"medicine_id": f"1mg_c_{i}", "medicineName": f"Med C {i}", "medicine_type": "rx"} for i in range(5)]
+    path_b = tmp_path / "part_b.json"
+    path_c = tmp_path / "part_c.json"
+    path_b.write_text(json.dumps(shard_b_recs), encoding="utf-8")
+    path_c.write_text(json.dumps(shard_c_recs), encoding="utf-8")
+
+    shared_dlt_dir = str(tmp_path / "shared_dlt_pipelines")
+    pg_dsn = os.getenv("TEST_DATABASE_URL") or os.getenv("DATABASE_URL")
+    if pg_dsn and "dummy" in pg_dsn:
+        pg_dsn = None
+
+    schema_name = "test_silver_pending_pkg"
+    dest = "postgres" if pg_dsn else _dlt.destinations.filesystem(bucket_url=(tmp_path / "fs_out").as_uri())
+
+    if pg_dsn:
+        import psycopg
+
+        with psycopg.connect(pg_dsn) as conn:
+            conn.execute(f"DROP SCHEMA IF EXISTS {schema_name} CASCADE")
+            conn.commit()
+
+    # Simulate outage during dlt load step AFTER extract + normalize staged a pending package for shard B
+    real_pipeline_cls = type(_dlt.pipeline(pipeline_name="probe_cls", pipelines_dir=shared_dlt_dir))
+    orig_load = real_pipeline_cls.load
+
+    def failing_load_once(self, *args, **kwargs):
+        raise RuntimeError("Simulated database outage during load")
+
+    monkeypatch.setattr(real_pipeline_cls, "load", failing_load_once)
+    with pytest.raises(RuntimeError, match="Simulated database outage"):
+        run_dlt_silver(
+            input_path=path_b,
+            errors_path=tmp_path / "errs_b.jsonl",
+            dataset_name=schema_name,
+            pg_dsn=pg_dsn,
+            destination=dest,
+            pipelines_dir=shared_dlt_dir,
+        )
+
+    # Restore healthy load and run shard C in the same shared pipelines_dir
+    monkeypatch.setattr(real_pipeline_cls, "load", orig_load)
+    stats_c = run_dlt_silver(
+        input_path=path_c,
+        errors_path=tmp_path / "errs_c.jsonl",
+        dataset_name=schema_name,
+        pg_dsn=pg_dsn,
+        destination=dest,
+        pipelines_dir=shared_dlt_dir,
+    )
+    assert stats_c["normalized"] == 5
+    assert stats_c["submitted"] == 5
+    assert stats_c["dlt_normalized_rows"] == 5
+
+    try:
+        if pg_dsn:
+            with psycopg.connect(pg_dsn) as conn:
+                ids_after_c = {
+                    r[0] for r in conn.execute(f"SELECT medicine_id FROM {schema_name}.medicines").fetchall()
+                }
+            assert ids_after_c == {f"1mg_c_{i}" for i in range(5)}
+
+        # Now retry shard B -> loads shard B cleanly without losing either shard
+        stats_b_retry = run_dlt_silver(
+            input_path=path_b,
+            errors_path=tmp_path / "errs_b_retry.jsonl",
+            dataset_name=schema_name,
+            pg_dsn=pg_dsn,
+            destination=dest,
+            pipelines_dir=shared_dlt_dir,
+        )
+        assert stats_b_retry["normalized"] == 5
+        assert stats_b_retry["submitted"] == 5
+
+        if pg_dsn:
+            with psycopg.connect(pg_dsn) as conn:
+                ids_after_retry = {
+                    r[0] for r in conn.execute(f"SELECT medicine_id FROM {schema_name}.medicines").fetchall()
+                }
+            assert ids_after_retry == {f"1mg_b_{i}" for i in range(5)} | {f"1mg_c_{i}" for i in range(5)}
+    finally:
+        if pg_dsn:
+            with psycopg.connect(pg_dsn) as conn:
+                conn.execute(f"DROP SCHEMA IF EXISTS {schema_name} CASCADE")
+                conn.commit()
+
