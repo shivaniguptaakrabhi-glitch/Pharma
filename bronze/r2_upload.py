@@ -148,12 +148,34 @@ def upload_images_to_s3(
     return uploaded
 
 
+def upload_shards_to_s3(
+    shards_dir: Path,
+    bucket: str,
+    prefix: str = "tata-1mg/shards",
+) -> list[str]:
+    """Upload shard files (e.g. part_01.json) from shards_dir to <prefix>/part_01.json."""
+    if not shards_dir.exists():
+        return []
+    shard_files = sorted(
+        p
+        for p in shards_dir.iterdir()
+        if p.is_file() and p.name.startswith("part_") and p.suffix in {".json", ".jsonl"}
+    )
+    uploaded_keys: list[str] = []
+    for path in shard_files:
+        key = f"{prefix.rstrip('/')}/{path.name}"
+        upload_file_to_s3(path, bucket, key)
+        uploaded_keys.append(key)
+    return uploaded_keys
+
+
 def main() -> None:
     """Upload crawled JSON and downloaded images to Cloudflare R2 (S3-compatible)."""
     parser = argparse.ArgumentParser(description="Upload Tata 1mg output JSON and images to Cloudflare R2.")
     parser.add_argument("--bucket", default=os.getenv("R2_BUCKET_NAME") or os.getenv("S3_BUCKET_NAME"))
     parser.add_argument("--prefix", default=os.getenv("R2_PREFIX") or os.getenv("S3_PREFIX", "tata-1mg"))
     parser.add_argument("--json-path", type=Path, default=Path("output/1mg_data.json"))
+    parser.add_argument("--shards-dir", type=Path, default=None, help="Directory containing part_XX.json shards.")
     parser.add_argument("--images-dir", type=Path, default=Path("output/images"))
     parser.add_argument("--s3-key", default=None, help="Explicit R2/S3 key for --json-path (defaults to <prefix>/<filename>).")
     parser.add_argument("--workers", type=int, default=32)
@@ -162,13 +184,16 @@ def main() -> None:
     if not args.bucket:
         raise SystemExit("Missing bucket: set R2_BUCKET_NAME (or S3_BUCKET_NAME) in .env or pass --bucket.")
 
-    if args.json_path.exists():
-        json_key = args.s3_key or f"{args.prefix.rstrip('/')}/{args.json_path.name}"
+    base_prefix = args.prefix.rstrip("/")
+    if args.shards_dir is not None:
+        upload_shards_to_s3(args.shards_dir, bucket=args.bucket, prefix=f"{base_prefix}/shards")
+    elif args.json_path.exists():
+        json_key = args.s3_key or f"{base_prefix}/{args.json_path.name}"
         upload_file_to_s3(args.json_path, args.bucket, json_key)
     upload_images_to_s3(
         args.images_dir,
         bucket=args.bucket,
-        prefix=f"{args.prefix.rstrip('/')}/images",
+        prefix=f"{base_prefix}/images",
         max_workers=args.workers,
     )
 

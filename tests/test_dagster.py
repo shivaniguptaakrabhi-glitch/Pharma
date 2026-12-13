@@ -29,14 +29,14 @@ def test_dagster_defs_structure():
     assert next(iter(silver_postgres_medicines.check_specs)).blocking is True
     assert next(iter(gold_quality_check.check_specs)).blocking is True
 
-    # Only 2 jobs, no schedules, no sensors
+    # Only 2 jobs, no schedules, 2 event-driven sensors (R2 shards -> silver, silver complete -> gold)
     silver_job = defs.resolve_job_def("silver_job")
     gold_job = defs.resolve_job_def("gold_job")
     assert silver_job.partitions_def == SHARDS_PARTITIONS
     assert gold_job.partitions_def is None
     assert len(defs.jobs) == 2
     assert not (defs.schedules or [])
-    assert not (defs.sensors or [])
+    assert {s.name for s in (defs.sensors or [])} == {"r2_shards_sensor", "silver_to_gold_sensor"}
 
 
 def test_silver_job_single_partition_in_process_pass_and_high_error_fail(monkeypatch, tmp_path):
@@ -87,3 +87,112 @@ def test_silver_job_single_partition_in_process_pass_and_high_error_fail(monkeyp
     assert len(evals_bad) == 1
     assert evals_bad[0].passed is False
     assert evals_bad[0].metadata["error_rate"].value == 0.1
+
+
+def test_r2_upload_shards_dir_and_r2_shards_sensor(monkeypatch, tmp_path):
+    import boto3
+    from dagster import RunRequest, SkipReason, build_sensor_context
+    from moto import mock_aws
+
+    from bronze.r2_upload import upload_shards_to_s3
+    from pharma_pipeline.resources import R2Resource
+    from pharma_pipeline.sensors import r2_shards_sensor
+
+    monkeypatch.setenv("R2_ACCOUNT_ID", "")
+    monkeypatch.setenv("R2_ENDPOINT_URL", "")
+    monkeypatch.setenv("S3_ENDPOINT_URL", "")
+    monkeypatch.setenv("R2_ACCESS_KEY_ID", "test")
+    monkeypatch.setenv("R2_SECRET_ACCESS_KEY", "test")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test")
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
+
+    shards_dir = tmp_path / "shards"
+    shards_dir.mkdir()
+    (shards_dir / "part_01.json").write_text(json.dumps([{"medicine_id": "1mg_1"}]), encoding="utf-8")
+    (shards_dir / "part_02.json").write_text(json.dumps([{"medicine_id": "1mg_2"}]), encoding="utf-8")
+
+    with mock_aws():
+        s3 = boto3.client("s3", region_name="us-east-1")
+        s3.create_bucket(Bucket="pharma-test-bucket")
+
+        keys = upload_shards_to_s3(shards_dir, bucket="pharma-test-bucket", prefix="tata-1mg/shards")
+        assert keys == ["tata-1mg/shards/part_01.json", "tata-1mg/shards/part_02.json"]
+
+        r2 = R2Resource(
+            account_id="",
+            endpoint_url="",
+            access_key_id="test",
+            secret_access_key="test",
+            region="us-east-1",
+            bucket_name="pharma-test-bucket",
+            prefix="tata-1mg",
+        )
+        ctx = build_sensor_context(resources={"r2": r2})
+        reqs1 = list(r2_shards_sensor(ctx))
+        assert all(isinstance(r, RunRequest) for r in reqs1)
+        assert [r.partition_key for r in reqs1] == ["part_01", "part_02"]
+
+        # Unchanged ETags -> SkipReason
+        ctx2 = build_sensor_context(cursor=ctx.cursor, resources={"r2": r2})
+        res2 = r2_shards_sensor(ctx2)
+        assert isinstance(res2, SkipReason)
+
+        # Modify part_01 -> new ETag triggers only part_01
+        s3.put_object(
+            Bucket="pharma-test-bucket",
+            Key="tata-1mg/shards/part_01.json",
+            Body=json.dumps([{"medicine_id": "1mg_1"}, {"medicine_id": "1mg_3"}]),
+        )
+        ctx3 = build_sensor_context(cursor=ctx2.cursor, resources={"r2": r2})
+        reqs3 = list(r2_shards_sensor(ctx3))
+        assert [r.partition_key for r in reqs3] == ["part_01"]
+
+
+def test_silver_to_gold_sensor_waits_for_all_10_partitions_then_triggers_gold():
+    from dagster import (
+        AssetKey,
+        AssetMaterialization,
+        DagsterInstance,
+        RunRequest,
+        SkipReason,
+        build_multi_asset_sensor_context,
+    )
+
+    from pharma_pipeline.sensors import silver_to_gold_sensor
+
+    with DagsterInstance.ephemeral() as instance:
+        asset_key = AssetKey("silver_postgres_medicines")
+        instance.report_runless_asset_event(AssetMaterialization(asset_key=asset_key, partition="part_01"))
+
+        ctx1 = build_multi_asset_sensor_context(
+            monitored_assets=[asset_key],
+            instance=instance,
+            repository_def=defs.get_repository_def(),
+        )
+        res1 = silver_to_gold_sensor(ctx1)
+        assert isinstance(res1, SkipReason)
+
+        for i in range(2, 11):
+            instance.report_runless_asset_event(
+                AssetMaterialization(asset_key=asset_key, partition=f"part_{i:02d}")
+            )
+
+        ctx2 = build_multi_asset_sensor_context(
+            monitored_assets=[asset_key],
+            instance=instance,
+            cursor=ctx1.cursor,
+            repository_def=defs.get_repository_def(),
+        )
+        res2 = silver_to_gold_sensor(ctx2)
+        assert isinstance(res2, RunRequest)
+        assert res2.run_key.startswith("gold_after_silver_")
+
+        ctx3 = build_multi_asset_sensor_context(
+            monitored_assets=[asset_key],
+            instance=instance,
+            cursor=ctx2.cursor,
+            repository_def=defs.get_repository_def(),
+        )
+        res3 = silver_to_gold_sensor(ctx3)
+        assert isinstance(res3, SkipReason)
