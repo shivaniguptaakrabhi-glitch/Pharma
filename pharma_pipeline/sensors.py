@@ -63,6 +63,7 @@ def r2_shards_sensor(context: SensorEvaluationContext, r2: R2Resource):
                 RunRequest(
                     run_key=f"{partition_key}:{etag}",
                     partition_key=partition_key,
+                    tags={"dagster/concurrency_key": "silver_postgres"},
                 )
             )
             updated_etags[partition_key] = etag
@@ -93,4 +94,7 @@ def silver_to_gold_sensor(context: MultiAssetSensorEvaluationContext):
 
     max_storage_id = max(rec.storage_id for rec in records.values())
     context.advance_all_cursors()
-    return RunRequest(run_key=f"gold_after_silver_{max_storage_id}")
+    return RunRequest(
+        run_key=f"gold_after_silver_{max_storage_id}",
+        tags={"dagster/concurrency_key": "gold_postgres"},
+    )

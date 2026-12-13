@@ -204,9 +204,12 @@ def test_silver_to_gold_sensor_waits_for_all_10_partitions_then_triggers_gold():
 def test_dagster_pools_and_run_coordinator_concurrency_config(monkeypatch, tmp_path):
     import shutil
     from pathlib import Path
-    from dagster import DagsterInstance, DagsterRunStatus
+    from dagster import AssetSelection, DagsterInstance, DagsterRunStatus, define_asset_job
     from dagster._core.instance.config import PoolGranularity
-    from dagster._daemon.run_coordinator.queued_run_coordinator_daemon import TagConcurrencyLimitsCounter
+    from dagster._daemon.run_coordinator.queued_run_coordinator_daemon import (
+        GlobalOpConcurrencyLimitsCounter,
+        TagConcurrencyLimitsCounter,
+    )
 
     for k in ("R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET_NAME", "DATABASE_URL"):
         monkeypatch.setenv(k, "dummy")
@@ -215,7 +218,7 @@ def test_dagster_pools_and_run_coordinator_concurrency_config(monkeypatch, tmp_p
     assert gold_medicines.op.pool == "gold_postgres"
     assert gold_child_tables.op.pool == "gold_postgres"
 
-    # Proof that run-tag concurrency limits do NOT see asset op_tags
+    # Proof that both run-tag concurrency limits (tick 1+) and pools (tick 2+) serialize silver_job
     shutil.copy("dagster.yaml", tmp_path / "dagster.yaml")
     with DagsterInstance.from_config(str(tmp_path)) as inst:
         cfg = inst.get_concurrency_config()
@@ -224,14 +227,86 @@ def test_dagster_pools_and_run_coordinator_concurrency_config(monkeypatch, tmp_p
         assert cfg.run_queue_config.max_concurrent_runs == 2
         assert cfg.run_queue_config.should_block_op_concurrency_limited_runs is True
 
+        # Untagged job run would NOT be blocked by tag_concurrency_limits alone
+        untagged_job = defs.get_repository_def().get_implicit_global_asset_job_def()
+        ur1 = inst.create_run_for_job(untagged_job, status=DagsterRunStatus.STARTED)
+        ur2 = inst.create_run_for_job(untagged_job, status=DagsterRunStatus.NOT_STARTED)
+        assert ur1.tags == {}
+        assert TagConcurrencyLimitsCounter(cfg.run_queue_config.tag_concurrency_limits, [ur1]).is_blocked(ur2) is False
+
+        # Serialized silver_job carries dagster/concurrency_key run tag AND asset pool
         job_def = defs.resolve_job_def("silver_job")
-        r1 = inst.create_run_for_job(job_def, status=DagsterRunStatus.STARTED)
-        r2 = inst.create_run_for_job(job_def, status=DagsterRunStatus.NOT_STARTED)
-        assert r1.tags == {}
-        old_style_counter = TagConcurrencyLimitsCounter(
-            [{"key": "dagster/concurrency_key", "value": "silver_postgres", "limit": 1}], [r1]
+        assert job_def.tags == {"dagster/concurrency_key": "silver_postgres"}
+        r1 = inst.create_run_for_job(job_def, status=DagsterRunStatus.STARTED, tags=job_def.tags)
+        r2 = inst.create_run_for_job(job_def, status=DagsterRunStatus.NOT_STARTED, tags=job_def.tags)
+        assert r1.tags.get("dagster/concurrency_key") == "silver_postgres"
+        assert TagConcurrencyLimitsCounter(cfg.run_queue_config.tag_concurrency_limits, [r1]).is_blocked(r2) is True
+
+        # After pool initialization (tick 2+), GlobalOpConcurrencyLimitsCounter also blocks r2
+        _ = GlobalOpConcurrencyLimitsCounter(
+            inst,
+            [r2],
+            [],
+            inst.event_log_storage.get_concurrency_keys(),
+            inst.event_log_storage.get_pool_limits(),
+            pool_granularity=cfg.pool_config.pool_granularity,
         )
-        assert old_style_counter.is_blocked(r2) is False
+        gc2 = GlobalOpConcurrencyLimitsCounter(
+            inst,
+            [r2],
+            [],
+            inst.event_log_storage.get_concurrency_keys(),
+            inst.event_log_storage.get_pool_limits(),
+            pool_granularity=cfg.pool_config.pool_granularity,
+        )
+        gc2.update_counters_with_launched_item(r1)
+        assert gc2.is_blocked(r2) is True
+
+
+def test_silver_partitions_use_distinct_dlt_pipelines_dirs(monkeypatch, tmp_path):
+    from pathlib import Path
+
+    for k in ("R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET_NAME", "DATABASE_URL"):
+        monkeypatch.setenv(k, "dummy")
+
+    seen_dirs: dict[str, str] = {}
+
+    def fake_run_dlt_silver(**kw):
+        seen_dirs[Path(kw["input_path"]).stem] = kw["pipelines_dir"]
+        return {
+            "normalized": 5,
+            "unchanged": 0,
+            "submitted": 5,
+            "quarantined": 0,
+            "dlt_normalized_rows": 5,
+            "dlt_quarantine_rows": 0,
+            "errors": 0,
+            "with_image": 0,
+            "with_verified_image": 0,
+            "with_mrp": 5,
+            "dataset": "pharma",
+        }
+
+    silver_job = defs.resolve_job_def("silver_job")
+    with patch("pharma_pipeline.assets.silver.run_dlt_silver", side_effect=fake_run_dlt_silver):
+        for part in ("part_01", "part_02"):
+            p = tmp_path / f"{part}.json"
+            p.write_text("[]", encoding="utf-8")
+            res = silver_job.execute_in_process(
+                partition_key=part,
+                run_config={
+                    "ops": {
+                        "silver_postgres_medicines": {
+                            "config": {"use_r2_source": False, "json_path": str(p)}
+                        }
+                    }
+                },
+            )
+            assert res.success is True
+
+    assert seen_dirs["part_01"] != seen_dirs["part_02"]
+    assert seen_dirs["part_01"].endswith("part_01")
+    assert seen_dirs["part_02"].endswith("part_02")
 
 
 def test_packaging_artifacts_and_env_example():

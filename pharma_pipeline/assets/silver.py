@@ -64,6 +64,7 @@ def silver_postgres_medicines(
         errors_path=Path(f"output/normalize_errors_{shard_id}.jsonl"),
         dataset_name=postgres.silver_schema,
         pg_dsn=postgres.dsn,
+        pipelines_dir=str(Path("output/.dlt_pipelines") / shard_id),
     )
     meta: dict[str, Any] = {
         "shard": MetadataValue.text(shard_id),
