@@ -36,7 +36,7 @@ class GoldSyncConfig(Config):
     group_name="gold",
     deps=[AssetDep(silver_postgres_medicines, partition_mapping=AllPartitionMapping())],
     retry_policy=RetryPolicy(max_retries=2, delay=15, backoff=Backoff.EXPONENTIAL),
-    op_tags={"dagster/concurrency_key": "gold_postgres"},
+    pool="gold_postgres",
 )
 def gold_medicines(
     context: AssetExecutionContext,
@@ -78,7 +78,7 @@ def gold_medicines(
     group_name="gold",
     deps=[gold_medicines],
     retry_policy=RetryPolicy(max_retries=2, delay=15, backoff=Backoff.EXPONENTIAL),
-    op_tags={"dagster/concurrency_key": "gold_postgres"},
+    pool="gold_postgres",
 )
 def gold_child_tables(
     context: AssetExecutionContext,

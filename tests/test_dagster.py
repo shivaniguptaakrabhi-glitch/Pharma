@@ -196,3 +196,36 @@ def test_silver_to_gold_sensor_waits_for_all_10_partitions_then_triggers_gold():
         )
         res3 = silver_to_gold_sensor(ctx3)
         assert isinstance(res3, SkipReason)
+
+
+def test_dagster_pools_and_run_coordinator_concurrency_config(monkeypatch, tmp_path):
+    import shutil
+    from pathlib import Path
+    from dagster import DagsterInstance, DagsterRunStatus
+    from dagster._core.instance.config import PoolGranularity
+    from dagster._daemon.run_coordinator.queued_run_coordinator_daemon import TagConcurrencyLimitsCounter
+
+    for k in ("R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET_NAME", "DATABASE_URL"):
+        monkeypatch.setenv(k, "dummy")
+
+    assert silver_postgres_medicines.op.pool == "silver_postgres"
+    assert gold_medicines.op.pool == "gold_postgres"
+    assert gold_child_tables.op.pool == "gold_postgres"
+
+    # Proof that run-tag concurrency limits do NOT see asset op_tags
+    shutil.copy("dagster.yaml", tmp_path / "dagster.yaml")
+    with DagsterInstance.from_config(str(tmp_path)) as inst:
+        cfg = inst.get_concurrency_config()
+        assert cfg.pool_config.default_pool_limit == 1
+        assert cfg.pool_config.pool_granularity == PoolGranularity.RUN
+        assert cfg.run_queue_config.max_concurrent_runs == 2
+        assert cfg.run_queue_config.should_block_op_concurrency_limited_runs is True
+
+        job_def = defs.resolve_job_def("silver_job")
+        r1 = inst.create_run_for_job(job_def, status=DagsterRunStatus.STARTED)
+        r2 = inst.create_run_for_job(job_def, status=DagsterRunStatus.NOT_STARTED)
+        assert r1.tags == {}
+        old_style_counter = TagConcurrencyLimitsCounter(
+            [{"key": "dagster/concurrency_key", "value": "silver_postgres", "limit": 1}], [r1]
+        )
+        assert old_style_counter.is_blocked(r2) is False

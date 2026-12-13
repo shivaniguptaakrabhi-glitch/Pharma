@@ -41,7 +41,7 @@ class SilverRunConfig(Config):
         )
     ],
     retry_policy=RetryPolicy(max_retries=3, delay=30, backoff=Backoff.EXPONENTIAL),
-    op_tags={"dagster/concurrency_key": "silver_postgres"},
+    pool="silver_postgres",
 )
 def silver_postgres_medicines(
     context: AssetExecutionContext,
