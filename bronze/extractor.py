@@ -23,6 +23,7 @@ _WS_RE = re.compile(r"\s+")
 _SALT_ITEM_RE = re.compile(r"^\s*(.+?)\s*\(([^()]+)\)\s*$")
 _STRENGTH_UNIT_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([a-zA-Z%µμ/]+(?:\s*/\s*[a-zA-Z0-9]+)?)\s*$")
 _PACK_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s+(.+?)\s*$")
+_TEMP_DO_NOT_RE = re.compile(r"\bdo\s+not\s+(?:store|keep)\s+(above|below)\s+(\d+(?:\.\d+)?)\s*°?\s*c", re.I)
 _TEMP_BELOW_RE = re.compile(r"below\s+(\d+(?:\.\d+)?)\s*°?\s*c", re.I)
 _TEMP_ABOVE_RE = re.compile(r"above\s+(\d+(?:\.\d+)?)\s*°?\s*c", re.I)
 _TEMP_RANGE_RE = re.compile(r"(?:between\s+)?(\d+(?:\.\d+)?)\s*°?\s*c?\s*(?:to|and|-|–)\s*(\d+(?:\.\d+)?)\s*°?\s*c", re.I)
@@ -162,11 +163,19 @@ def parse_storage_flags(storage_text: str) -> dict[str, Any]:
         out["storage_temperature_min"] = float(m_range.group(1))
         out["storage_temperature_max"] = float(m_range.group(2))
     else:
-        m_below = _TEMP_BELOW_RE.search(storage_text)
-        if m_below:
+        remaining = storage_text
+        for m_neg in _TEMP_DO_NOT_RE.finditer(storage_text):
+            direction, val = m_neg.group(1).lower(), float(m_neg.group(2))
+            if direction == "above":
+                out["storage_temperature_max"] = val
+            else:
+                out["storage_temperature_min"] = val
+        remaining = _TEMP_DO_NOT_RE.sub(" ", remaining)
+        m_below = _TEMP_BELOW_RE.search(remaining)
+        if m_below and "storage_temperature_max" not in out:
             out["storage_temperature_max"] = float(m_below.group(1))
-        m_above = _TEMP_ABOVE_RE.search(storage_text)
-        if m_above:
+        m_above = _TEMP_ABOVE_RE.search(remaining)
+        if m_above and "storage_temperature_min" not in out:
             out["storage_temperature_min"] = float(m_above.group(1))
 
     low = storage_text.lower()

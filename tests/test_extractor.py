@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from bronze.extractor import extract_1mg_record
+from bronze.extractor import extract_1mg_record, parse_storage_flags
 
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
 
@@ -65,3 +65,16 @@ def test_extract_apmol_skips_placeholder_images():
 
 def test_extract_empty_html_returns_none():
     assert extract_1mg_record("https://www.1mg.com/drugs/empty-123", "<html><body>No data</body></html>") is None
+
+
+def test_parse_storage_flags_negated_do_not_store_and_existing_patterns():
+    assert parse_storage_flags("Do not store above 30°C") == {"storage_temperature_max": 30.0}
+    assert parse_storage_flags("Do not store below 2°C") == {"storage_temperature_min": 2.0}
+    assert parse_storage_flags("Store below 30°C") == {"storage_temperature_max": 30.0}
+    assert parse_storage_flags("Store above 15°C") == {"storage_temperature_min": 15.0}
+    assert parse_storage_flags("2 - 8°C") == {"storage_temperature_min": 2.0, "storage_temperature_max": 8.0}
+    assert parse_storage_flags("Store below 25°C. Protect from light & moisture.") == {
+        "storage_temperature_max": 25.0,
+        "protect_from_light": True,
+        "protect_from_moisture": True,
+    }
