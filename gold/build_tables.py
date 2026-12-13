@@ -530,6 +530,19 @@ def sync_gold_medicines(
     }
 
 
+def _collect_child_sync_counts(cur, gold_schema: str, gold_table: str) -> dict[str, int]:
+    """Read CTE mutation counts and count total rows in a second statement."""
+    ins, upd, dlt_cnt = cur.fetchone()
+    cur.execute(
+        sql.SQL("SELECT COUNT(*) FROM {g}.{gtbl}").format(
+            g=sql.Identifier(gold_schema),
+            gtbl=sql.Identifier(gold_table),
+        )
+    )
+    tot = int(cur.fetchone()[0])
+    return {"inserted": int(ins), "updated": int(upd), "deleted": int(dlt_cnt), "row_count": tot}
+
+
 def _sync_simple_text_child(
     cur,
     *,
@@ -633,8 +646,7 @@ def _sync_simple_text_child(
         SELECT
             COALESCE((SELECT COUNT(*) FROM upserted WHERE is_inserted), 0),
             COALESCE((SELECT COUNT(*) FROM upserted WHERE NOT is_inserted), 0),
-            (SELECT COUNT(*) FROM deleted),
-            (SELECT COUNT(*) FROM {g}.{gtbl})
+            (SELECT COUNT(*) FROM deleted)
         """
     ).format(
         union_sql=union_sql,
@@ -647,8 +659,7 @@ def _sync_simple_text_child(
         s=sql.Identifier(silver_schema),
     )
     cur.execute(reconcile_sql)
-    ins, upd, dlt_cnt, tot = cur.fetchone()
-    return {"inserted": int(ins), "updated": int(upd), "deleted": int(dlt_cnt), "row_count": int(tot)}
+    return _collect_child_sync_counts(cur, gold_schema, gold_table)
 
 
 def _sync_ingredients(cur, silver_schema: str, gold_schema: str) -> dict[str, int]:
@@ -752,8 +763,7 @@ def _sync_ingredients(cur, silver_schema: str, gold_schema: str) -> dict[str, in
             SELECT
                 COALESCE((SELECT COUNT(*) FROM upserted WHERE is_inserted), 0),
                 COALESCE((SELECT COUNT(*) FROM upserted WHERE NOT is_inserted), 0),
-                (SELECT COUNT(*) FROM deleted),
-                (SELECT COUNT(*) FROM {g}.medicine_ingredients)
+                (SELECT COUNT(*) FROM deleted)
             """
         ).format(
             order_expr=order_expr,
@@ -767,8 +777,7 @@ def _sync_ingredients(cur, silver_schema: str, gold_schema: str) -> dict[str, in
             g=sql.Identifier(gold_schema),
         )
     )
-    ins, upd, dlt_cnt, tot = cur.fetchone()
-    return {"inserted": int(ins), "updated": int(upd), "deleted": int(dlt_cnt), "row_count": int(tot)}
+    return _collect_child_sync_counts(cur, gold_schema, "medicine_ingredients")
 
 
 def _sync_dict_interaction_child(
@@ -857,8 +866,7 @@ def _sync_dict_interaction_child(
             SELECT
                 COALESCE((SELECT COUNT(*) FROM upserted WHERE is_inserted), 0),
                 COALESCE((SELECT COUNT(*) FROM upserted WHERE NOT is_inserted), 0),
-                (SELECT COUNT(*) FROM deleted),
-                (SELECT COUNT(*) FROM {g}.{gtbl})
+                (SELECT COUNT(*) FROM deleted)
             """
         ).format(
             order_expr=order_expr,
@@ -879,8 +887,7 @@ def _sync_dict_interaction_child(
             gtbl=sql.Identifier(gold_table),
         )
     )
-    ins, upd, dlt_cnt, tot = cur.fetchone()
-    return {"inserted": int(ins), "updated": int(upd), "deleted": int(dlt_cnt), "row_count": int(tot)}
+    return _collect_child_sync_counts(cur, gold_schema, gold_table)
 
 
 def _sync_safety_interactions(cur, silver_schema: str, gold_schema: str) -> dict[str, int]:
@@ -1024,8 +1031,7 @@ def _sync_safety_interactions(cur, silver_schema: str, gold_schema: str) -> dict
             SELECT
                 COALESCE((SELECT COUNT(*) FROM upserted WHERE is_inserted), 0),
                 COALESCE((SELECT COUNT(*) FROM upserted WHERE NOT is_inserted), 0),
-                (SELECT COUNT(*) FROM deleted),
-                (SELECT COUNT(*) FROM {g}.medicine_safety_interactions)
+                (SELECT COUNT(*) FROM deleted)
             """
         ).format(
             union_sql=union_sql,
@@ -1034,8 +1040,7 @@ def _sync_safety_interactions(cur, silver_schema: str, gold_schema: str) -> dict
             g=sql.Identifier(gold_schema),
         )
     )
-    ins, upd, dlt_cnt, tot = cur.fetchone()
-    return {"inserted": int(ins), "updated": int(upd), "deleted": int(dlt_cnt), "row_count": int(tot)}
+    return _collect_child_sync_counts(cur, gold_schema, "medicine_safety_interactions")
 
 
 def _sync_images(cur, silver_schema: str, gold_schema: str) -> dict[str, int]:
@@ -1160,8 +1165,7 @@ def _sync_images(cur, silver_schema: str, gold_schema: str) -> dict[str, int]:
             SELECT
                 COALESCE((SELECT COUNT(*) FROM upserted WHERE is_inserted), 0),
                 COALESCE((SELECT COUNT(*) FROM upserted WHERE NOT is_inserted), 0),
-                (SELECT COUNT(*) FROM deleted),
-                (SELECT COUNT(*) FROM {g}.medicine_images)
+                (SELECT COUNT(*) FROM deleted)
             """
         ).format(
             union_sql=union_sql,
@@ -1170,8 +1174,7 @@ def _sync_images(cur, silver_schema: str, gold_schema: str) -> dict[str, int]:
             g=sql.Identifier(gold_schema),
         )
     )
-    ins, upd, dlt_cnt, tot = cur.fetchone()
-    return {"inserted": int(ins), "updated": int(upd), "deleted": int(dlt_cnt), "row_count": int(tot)}
+    return _collect_child_sync_counts(cur, gold_schema, "medicine_images")
 
 
 def _sync_parties(cur, silver_schema: str, gold_schema: str) -> dict[str, int]:
@@ -1273,8 +1276,7 @@ def _sync_parties(cur, silver_schema: str, gold_schema: str) -> dict[str, int]:
             SELECT
                 COALESCE((SELECT COUNT(*) FROM upserted WHERE is_inserted), 0),
                 COALESCE((SELECT COUNT(*) FROM upserted WHERE NOT is_inserted), 0),
-                (SELECT COUNT(*) FROM deleted),
-                (SELECT COUNT(*) FROM {g}.medicine_parties)
+                (SELECT COUNT(*) FROM deleted)
             """
         ).format(
             union_sql=union_sql,
@@ -1283,8 +1285,7 @@ def _sync_parties(cur, silver_schema: str, gold_schema: str) -> dict[str, int]:
             g=sql.Identifier(gold_schema),
         )
     )
-    ins, upd, dlt_cnt, tot = cur.fetchone()
-    return {"inserted": int(ins), "updated": int(upd), "deleted": int(dlt_cnt), "row_count": int(tot)}
+    return _collect_child_sync_counts(cur, gold_schema, "medicine_parties")
 
 
 def sync_gold_child_tables(

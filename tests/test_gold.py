@@ -82,14 +82,19 @@ class _FakeCursor:
                     prev = self.state["child_rows"].get(tbl, 0)
                     inserted = max(0, src - prev)
                     self.state["child_rows"][tbl] = src
-                    self._result_one = (inserted, 0, 0, src)
+                    self._result_one = (inserted, 0, 0)
                     return
 
-        if "SELECT COUNT(*) FROM" in q_str and ".medicines" in q_str:
-            self._result_one = (
-                self.state["silver_rows"] if '"pharma"' in q_str or "pharma" in q_str else self.state["gold_rows"],
-            )
-            return
+        if "SELECT COUNT(*) FROM" in q_str:
+            for tbl in GOLD_BUSINESS_TABLES[1:]:
+                if tbl in q_str:
+                    self._result_one = (self.state["child_rows"].get(tbl, 0),)
+                    return
+            if ".medicines" in q_str:
+                self._result_one = (
+                    self.state["silver_rows"] if '"pharma"' in q_str or "pharma" in q_str else self.state["gold_rows"],
+                )
+                return
 
         if "DELETE FROM" in q_str and ".medicines g" in q_str:
             self.rowcount = self.state.get("pending_deletes", 0)
