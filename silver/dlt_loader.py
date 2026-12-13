@@ -400,6 +400,9 @@ def run_dlt_silver(
     if pipelines_dir:
         pipeline_kwargs["pipelines_dir"] = pipelines_dir
 
+    # Extract medicines completely to EOF before quarantine_medicines reads errors_path
+    os.environ["EXTRACT__NEXT_ITEM_MODE"] = "fifo"
+
     pipeline = dlt.pipeline(**pipeline_kwargs)
     meds_res, quarantine_res = make_silver_resources(
         stream,

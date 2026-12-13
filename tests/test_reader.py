@@ -651,3 +651,76 @@ def test_consistent_category_and_therapeutic_class_casing_with_acronyms():
     )
     assert r4["drug_category"] == "Other RX"
 
+
+def test_run_dlt_silver_preserves_all_quarantined_rows_across_multiple_hash_chunks(tmp_path):
+    records = []
+    for i in range(100):
+        if i % 10 == 9:
+            records.append({"medicine_id": "", "medicineName": f"Invalid Med {i}", "medicine_type": "rx"})
+        else:
+            records.append({"medicine_id": f"1mg_chunk_{i}", "medicineName": f"Med {i}", "medicine_type": "rx"})
+
+    in_path = tmp_path / "chunked_quarantine.json"
+    in_path.write_text(json.dumps(records), encoding="utf-8")
+    out_bucket = (tmp_path / "dlt_out").as_uri()
+
+    stats = run_dlt_silver(
+        input_path=in_path,
+        errors_path=tmp_path / "errs.jsonl",
+        dataset_name="pharma",
+        hash_chunk_size=10,
+        destination=dlt.destinations.filesystem(bucket_url=out_bucket),
+        pipelines_dir=str(tmp_path / "dlt"),
+    )
+    assert stats["normalized"] == 90
+    assert stats["quarantined"] == 10
+    assert stats["dlt_normalized_rows"] == 90
+    assert stats["dlt_quarantine_rows"] == 10
+
+    # Verify atomic failure across chunks on truncated JSON
+    raw_txt = in_path.read_text(encoding="utf-8")[:-1]
+    broken_path = tmp_path / "broken_chunked.json"
+    broken_path.write_text(raw_txt, encoding="utf-8")
+    broken_bucket = (tmp_path / "dlt_out_broken").as_uri()
+    with pytest.raises((PipelineStepFailed, JSONStreamError)) as exc_info:
+        run_dlt_silver(
+            input_path=broken_path,
+            errors_path=tmp_path / "errs_broken.jsonl",
+            dataset_name="pharma",
+            hash_chunk_size=10,
+            destination=dlt.destinations.filesystem(bucket_url=broken_bucket),
+            pipelines_dir=str(tmp_path / "dlt_broken"),
+        )
+    assert "Incomplete JSON array" in str(exc_info.value)
+    assert not (tmp_path / "dlt_out_broken" / "pharma" / "medicines").exists()
+
+    # Verify Postgres quarantine_medicines row count == stats["quarantined"] across multiple chunks
+    import os
+    pg_dsn = os.getenv("TEST_DATABASE_URL") or os.getenv("DATABASE_URL")
+    if pg_dsn and "dummy" not in pg_dsn:
+        import psycopg
+
+        pg_schema = "test_silver_quarantine_fifo"
+        with psycopg.connect(pg_dsn) as conn:
+            conn.execute(f"DROP SCHEMA IF EXISTS {pg_schema} CASCADE")
+            conn.commit()
+        try:
+            pg_stats = run_dlt_silver(
+                input_path=in_path,
+                errors_path=tmp_path / "errs_pg.jsonl",
+                dataset_name=pg_schema,
+                pg_dsn=pg_dsn,
+                hash_chunk_size=10,
+                pipelines_dir=str(tmp_path / "dlt_pg"),
+            )
+            assert pg_stats["quarantined"] == 10
+            with psycopg.connect(pg_dsn) as conn:
+                q_rows = conn.execute(f"SELECT COUNT(*) FROM {pg_schema}.quarantine_medicines").fetchone()[0]
+                m_rows = conn.execute(f"SELECT COUNT(*) FROM {pg_schema}.medicines").fetchone()[0]
+            assert q_rows == pg_stats["quarantined"] == 10
+            assert m_rows == 90
+        finally:
+            with psycopg.connect(pg_dsn) as conn:
+                conn.execute(f"DROP SCHEMA IF EXISTS {pg_schema} CASCADE")
+                conn.commit()
+
