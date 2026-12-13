@@ -7,7 +7,7 @@ from pharma_pipeline.assets.gold import (
     gold_medicines,
     gold_quality_check,
 )
-from pharma_pipeline.assets.silver import silver_postgres_medicines, silver_quality_check
+from pharma_pipeline.assets.silver import silver_postgres_medicines
 from pharma_pipeline.jobs import gold_job, silver_job
 from pharma_pipeline.resources import PostgresResource, R2Resource
 
@@ -17,7 +17,7 @@ defs = Definitions(
         gold_medicines,
         gold_child_tables,
     ],
-    asset_checks=[silver_quality_check, gold_quality_check],
+    asset_checks=[gold_quality_check],
     resources={
         "r2": R2Resource(),
         "postgres": PostgresResource(),

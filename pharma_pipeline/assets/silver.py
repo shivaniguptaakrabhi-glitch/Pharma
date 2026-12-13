@@ -1,18 +1,19 @@
-"""Silver-stage partitioned Dagster asset and checks: R2 shards -> streaming dlt PostgreSQL."""
+"""Silver-stage partitioned Dagster asset and blocking check: R2 shards -> streaming dlt PostgreSQL."""
 
 from pathlib import Path
 from typing import Any
 
 from dagster import (
     AssetCheckResult,
+    AssetCheckSpec,
     AssetExecutionContext,
     Backoff,
     Config,
     MetadataValue,
+    Output,
     RetryPolicy,
     StaticPartitionsDefinition,
     asset,
-    asset_check,
 )
 
 from pharma_pipeline.resources import PostgresResource, R2Resource
@@ -32,6 +33,13 @@ class SilverRunConfig(Config):
 @asset(
     group_name="silver",
     partitions_def=SHARDS_PARTITIONS,
+    check_specs=[
+        AssetCheckSpec(
+            name="silver_quality_check",
+            asset="silver_postgres_medicines",
+            blocking=True,
+        )
+    ],
     retry_policy=RetryPolicy(max_retries=3, delay=30, backoff=Backoff.EXPONENTIAL),
     op_tags={"dagster/concurrency_key": "silver_postgres"},
 )
@@ -40,8 +48,8 @@ def silver_postgres_medicines(
     config: SilverRunConfig,
     r2: R2Resource,
     postgres: PostgresResource,
-) -> dict[str, Any]:
-    """Incrementally parse one Bronze shard and stream validated records into Postgres via dlt."""
+):
+    """Incrementally parse one Bronze shard, load into Postgres via dlt, and emit partition check."""
     shard_id = context.partition_key
     r2_key = config.r2_json_key or r2.shard_json_key(shard_id)
     local_path = Path(config.json_path or f"output/shards/{shard_id}.json")
@@ -69,37 +77,39 @@ def silver_postgres_medicines(
         "with_mrp": stats["with_mrp"],
         "postgres_schema": MetadataValue.text(stats["dataset"]),
     }
-    if stats["inserted"] is not None:
+    if stats.get("inserted") is not None:
         meta["inserted"] = stats["inserted"]
         meta["updated"] = stats["updated"]
         meta["postgres_rows_written"] = stats["postgres_rows_written"]
         meta["postgres_total_rows"] = stats["postgres_total_rows"]
-    context.add_output_metadata(meta)
-    return stats
 
+    yield Output(stats, metadata=meta)
 
-@asset_check(asset=silver_postgres_medicines, blocking=True)
-def silver_quality_check(silver_postgres_medicines: dict[str, Any]) -> AssetCheckResult:
-    """Verify non-empty Silver shard load and validation error rate below 5%."""
-    ok = silver_postgres_medicines["normalized"]
-    err = silver_postgres_medicines["errors"]
+    ok = stats["normalized"]
+    err = stats["errors"]
     total = ok + err
     error_rate = (err / total) if total > 0 else 1.0
     passed = ok > 0 and error_rate < 0.05
-    meta: dict[str, Any] = {
+    check_meta: dict[str, Any] = {
+        "shard": MetadataValue.text(shard_id),
         "normalized": ok,
-        "unchanged": silver_postgres_medicines.get("unchanged", 0),
-        "submitted": silver_postgres_medicines.get("submitted", ok),
-        "quarantined": silver_postgres_medicines.get("quarantined", err),
-        "dlt_normalized_rows": silver_postgres_medicines.get("dlt_normalized_rows", 0),
+        "unchanged": stats.get("unchanged", 0),
+        "submitted": stats.get("submitted", ok),
+        "quarantined": stats.get("quarantined", err),
+        "dlt_normalized_rows": stats.get("dlt_normalized_rows", 0),
         "errors": err,
         "error_rate": round(error_rate, 4),
-        "with_image": silver_postgres_medicines["with_image"],
-        "with_verified_image": silver_postgres_medicines.get("with_verified_image", 0),
-        "with_mrp": silver_postgres_medicines["with_mrp"],
+        "with_image": stats["with_image"],
+        "with_verified_image": stats.get("with_verified_image", 0),
+        "with_mrp": stats["with_mrp"],
     }
-    if silver_postgres_medicines.get("inserted") is not None:
-        meta["inserted"] = silver_postgres_medicines["inserted"]
-        meta["updated"] = silver_postgres_medicines["updated"]
-        meta["postgres_rows_written"] = silver_postgres_medicines["postgres_rows_written"]
-    return AssetCheckResult(passed=passed, metadata=meta)
+    if stats.get("inserted") is not None:
+        check_meta["inserted"] = stats["inserted"]
+        check_meta["updated"] = stats["updated"]
+        check_meta["postgres_rows_written"] = stats["postgres_rows_written"]
+
+    yield AssetCheckResult(
+        passed=passed,
+        check_name="silver_quality_check",
+        metadata=check_meta,
+    )
