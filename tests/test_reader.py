@@ -285,8 +285,27 @@ def test_normalize_record_sets_image_s3_key_only_when_verified():
         raw,
         s3_image_prefix="tata-1mg/images",
         verified_image_keys={"tata-1mg/images/1mg_drug_74467.jpg"},
+        public_base_url="https://pub.example.com/",
     )
     assert present_in_r2["image_s3_key"] == "tata-1mg/images/1mg_drug_74467.jpg"
+    assert present_in_r2["image_storage_url"] == "https://pub.example.com/tata-1mg/images/1mg_drug_74467.jpg"
+
+    encoded_rec = normalize_record(
+        {**raw, "medicine_id": "1mg drug 99"},
+        s3_image_prefix="tata 1mg/images",
+        verified_image_keys={"tata 1mg/images/1mg drug 99.jpg"},
+        public_base_url="https://pub.example.com/",
+    )
+    assert encoded_rec["image_storage_url"] == "https://pub.example.com/tata%201mg/images/1mg%20drug%2099.jpg"
+
+    no_base_url = normalize_record(
+        raw,
+        s3_image_prefix="tata-1mg/images",
+        verified_image_keys={"tata-1mg/images/1mg_drug_74467.jpg"},
+        public_base_url="",
+    )
+    assert no_base_url["image_s3_key"] == "tata-1mg/images/1mg_drug_74467.jpg"
+    assert "image_storage_url" not in no_base_url
 
 
 def test_run_pipeline_writes_outputs_and_validation_error_location(tmp_path):
@@ -366,6 +385,7 @@ def test_run_dlt_silver_chunked_dedup_changed_unchanged_and_quarantine(tmp_path)
         patch("silver.dlt_loader.dlt.pipeline", return_value=fake_pipeline),
         patch("silver.dlt_loader._get_postgres_row_count", return_value=2),
         patch("silver.dlt_loader.fetch_chunk_hashes", side_effect=_fake_fetch_chunk_hashes),
+        patch("silver.dlt_loader.fetch_chunk_image_state", return_value={}),
         patch(
             "silver.dlt_loader._get_postgres_merge_counts",
             return_value={
@@ -405,6 +425,7 @@ def test_run_dlt_silver_chunked_dedup_changed_unchanged_and_quarantine(tmp_path)
         patch("silver.dlt_loader.dlt.pipeline", return_value=fake_pipeline),
         patch("silver.dlt_loader._get_postgres_row_count", return_value=2),
         patch("silver.dlt_loader.fetch_chunk_hashes", side_effect=_fake_fetch_chunk_hashes),
+        patch("silver.dlt_loader.fetch_chunk_image_state", return_value={}),
         patch(
             "silver.dlt_loader._get_postgres_merge_counts",
             return_value={

@@ -154,6 +154,7 @@ _KNOWN_SILVER_MEDICINE_COLS = {
     # Routed to Table 9 (medicine_images):
     "product_image_url",
     "image_s3_key",
+    "image_storage_url",
     "local_image_path",
     # Routed to Table 10 (medicine_parties):
     "manufacturers",
@@ -1160,6 +1161,7 @@ def _images_union_parts(med_cols: set[str], img_cols: set[str], silver_schema: s
                     m.medicine_id,
                     m.product_image_url AS image_url,
                     {s3_key} AS image_s3_key,
+                    {storage_url} AS image_storage_url,
                     {local_path} AS local_image_path,
                     TRUE AS is_primary,
                     0::integer AS raw_order
@@ -1168,6 +1170,7 @@ def _images_union_parts(med_cols: set[str], img_cols: set[str], silver_schema: s
                 """
             ).format(
                 s3_key=_col_or_null(med_cols, "image_s3_key"),
+                storage_url=_col_or_null(med_cols, "image_storage_url"),
                 local_path=_col_or_null(med_cols, "local_image_path"),
                 s=sql.Identifier(silver_schema),
             )
@@ -1181,6 +1184,7 @@ def _images_union_parts(med_cols: set[str], img_cols: set[str], silver_schema: s
                     m.medicine_id,
                     pi.value AS image_url,
                     CASE WHEN {primary_match} THEN {s3_key} ELSE NULL::TEXT END AS image_s3_key,
+                    CASE WHEN {primary_match} THEN {storage_url} ELSE NULL::TEXT END AS image_storage_url,
                     CASE WHEN {primary_match} THEN {local_path} ELSE NULL::TEXT END AS local_image_path,
                     ({primary_match}) AS is_primary,
                     {order_expr} AS raw_order
@@ -1191,6 +1195,7 @@ def _images_union_parts(med_cols: set[str], img_cols: set[str], silver_schema: s
             ).format(
                 primary_match=sql.SQL("m.product_image_url = pi.value") if has_primary else sql.SQL("FALSE"),
                 s3_key=_col_or_null(med_cols, "image_s3_key"),
+                storage_url=_col_or_null(med_cols, "image_storage_url"),
                 local_path=_col_or_null(med_cols, "local_image_path"),
                 order_expr=order_expr,
                 s=sql.Identifier(silver_schema),
@@ -1221,6 +1226,7 @@ def _sync_images(cur, silver_schema: str, gold_schema: str) -> dict[str, int]:
                     medicine_id,
                     image_url,
                     image_s3_key,
+                    image_storage_url,
                     local_image_path,
                     is_primary,
                     raw_order
@@ -1232,6 +1238,7 @@ def _sync_images(cur, silver_schema: str, gold_schema: str) -> dict[str, int]:
                     medicine_id,
                     image_url,
                     image_s3_key,
+                    image_storage_url,
                     local_image_path,
                     is_primary,
                     (ROW_NUMBER() OVER (PARTITION BY medicine_id ORDER BY is_primary DESC, raw_order ASC, image_url ASC) - 1)::integer AS image_order
@@ -1254,15 +1261,16 @@ def _sync_images(cur, silver_schema: str, gold_schema: str) -> dict[str, int]:
             ),
             upserted AS (
                 INSERT INTO {g}.medicine_images (
-                    image_id, medicine_id, image_url, image_s3_key, local_image_path,
+                    image_id, medicine_id, image_url, image_s3_key, image_storage_url, local_image_path,
                     is_primary, image_order, row_hash, created_at, updated_at
                 )
                 SELECT
-                    s.image_id, s.medicine_id, s.image_url, s.image_s3_key, s.local_image_path,
+                    s.image_id, s.medicine_id, s.image_url, s.image_s3_key, s.image_storage_url, s.local_image_path,
                     s.is_primary, s.image_order, s.row_hash, NOW(), NOW()
                 FROM src s
                 ON CONFLICT (medicine_id, image_url) DO UPDATE SET
                     image_s3_key = EXCLUDED.image_s3_key,
+                    image_storage_url = EXCLUDED.image_storage_url,
                     local_image_path = EXCLUDED.local_image_path,
                     is_primary = EXCLUDED.is_primary,
                     image_order = EXCLUDED.image_order,

@@ -218,6 +218,7 @@ def test_migrations_include_exact_10_gold_tables_and_enforce_checksum(tmp_path):
         "0001_initial_gold_schema.sql",
         "0002_add_gold_uuid.sql",
         "0003_normalized_10_gold_tables.sql",
+        "0004_add_image_storage_url.sql",
     ]
     sql_0003 = files[2].read_text(encoding="utf-8")
     for tbl in GOLD_BUSINESS_TABLES:
@@ -312,6 +313,7 @@ def test_gold_10_table_incremental_sync_and_completeness_gate():
         "0001_initial_gold_schema",
         "0002_add_gold_uuid",
         "0003_normalized_10_gold_tables",
+        "0004_add_image_storage_url",
     ]
     assert res2["medicines"]["migrations_applied"] == []
     assert set(res1["children"]["tables"].keys()) == set(GOLD_BUSINESS_TABLES[1:])
@@ -688,6 +690,128 @@ def test_check_gold_integrity_fails_on_old_bug_data_and_passes_clean(tmp_path):
             conn.commit()
         count_chk = check_gold_child_integrity(dsn, silver_schema=silver_schema, gold_schema=gold_schema)
         assert count_chk["passed"] is False, f"Expected failure on child count mismatch, got: {count_chk}"
+    finally:
+        with psycopg.connect(dsn) as conn:
+            conn.execute(f"DROP SCHEMA IF EXISTS {gold_schema} CASCADE; DROP SCHEMA IF EXISTS {silver_schema} CASCADE;")
+            conn.commit()
+
+
+@pytest.mark.skipif(not _live_pg_dsn(), reason="Set TEST_DATABASE_URL or DATABASE_URL for live Postgres tests")
+def test_image_storage_url_end_to_end_moto_and_non_verifying_preservation(monkeypatch, tmp_path):
+    import boto3
+    from moto import mock_aws
+
+    dsn = _live_pg_dsn()
+    assert dsn is not None
+    silver_schema = "test_silver_img_url"
+    gold_schema = "test_gold_img_url"
+
+    monkeypatch.setenv("R2_ACCOUNT_ID", "")
+    monkeypatch.setenv("R2_ENDPOINT_URL", "")
+    monkeypatch.setenv("S3_ENDPOINT_URL", "")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test")
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
+    monkeypatch.setenv("R2_PUBLIC_BASE_URL", "https://cdn.example.com/bucket/")
+
+    recs = [
+        {
+            "medicine_id": "1mg_img_1",
+            "medicineName": "Uploaded Image Med",
+            "medicine_type": "rx",
+            "salt_composition": "Paracetamol (650mg)",
+            "product_image_url": "https://onemg.gumlet.io/uploaded.jpg",
+            "source_url": "https://www.1mg.com/drugs/uploaded-1",
+            "mrp": 10.0,
+        },
+        {
+            "medicine_id": "1mg_img_2",
+            "medicineName": "Missing Image Med",
+            "medicine_type": "rx",
+            "salt_composition": "Paracetamol (500mg)",
+            "product_image_url": "https://onemg.gumlet.io/missing.jpg",
+            "source_url": "https://www.1mg.com/drugs/missing-2",
+            "mrp": 20.0,
+        },
+    ]
+    in_json = tmp_path / "img_recs.json"
+    in_json.write_text(json.dumps(recs), encoding="utf-8")
+
+    with psycopg.connect(dsn) as conn:
+        conn.execute(f"DROP SCHEMA IF EXISTS {gold_schema} CASCADE; DROP SCHEMA IF EXISTS {silver_schema} CASCADE;")
+        conn.commit()
+
+    try:
+        with mock_aws():
+            s3 = boto3.client("s3", region_name="us-east-1")
+            s3.create_bucket(Bucket="pharma-img-test")
+            s3.put_object(Bucket="pharma-img-test", Key="tata-1mg/images/1mg_img_1.jpg", Body=b"img-bytes")
+
+            run_dlt_silver(
+                s3_bucket="pharma-img-test",
+                s3_image_prefix="tata-1mg/images",
+                input_path=in_json,
+                errors_path=tmp_path / "errs1.jsonl",
+                dataset_name=silver_schema,
+                pg_dsn=dsn,
+                pipelines_dir=str(tmp_path / "dlt"),
+                public_base_url="https://cdn.example.com/bucket/",
+            )
+
+        sync_all_gold_tables(dsn, silver_schema=silver_schema, gold_schema=gold_schema)
+
+        expected_url = "https://cdn.example.com/bucket/tata-1mg/images/1mg_img_1.jpg"
+        with psycopg.connect(dsn) as conn:
+            silver_rows = dict(
+                conn.execute(
+                    f"SELECT medicine_id, (image_s3_key, image_storage_url) FROM {silver_schema}.medicines"
+                ).fetchall()
+            )
+            gold_rows = dict(
+                conn.execute(
+                    f"SELECT medicine_id, (image_url, image_s3_key, image_storage_url) FROM {gold_schema}.medicine_images"
+                ).fetchall()
+            )
+        assert silver_rows["1mg_img_1"] == ("tata-1mg/images/1mg_img_1.jpg", expected_url)
+        assert silver_rows["1mg_img_2"] == (None, None)
+        assert gold_rows["1mg_img_1"] == (
+            "https://onemg.gumlet.io/uploaded.jpg",
+            "tata-1mg/images/1mg_img_1.jpg",
+            expected_url,
+        )
+        assert gold_rows["1mg_img_2"] == ("https://onemg.gumlet.io/missing.jpg", None, None)
+
+        d1 = get_medicine_by_id(dsn, "1mg_img_1", gold_schema=gold_schema)
+        assert d1 is not None and d1["image_storage_url"] == expected_url
+        d2 = get_medicine_by_id(dsn, "1mg_img_2", gold_schema=gold_schema)
+        assert d2 is not None and d2["image_storage_url"] is None
+
+        # Non-verifying rerun (no s3_bucket/s3_image_prefix) with updated mrp MUST preserve existing image keys/URLs
+        updated_recs = [dict(recs[0], mrp=12.5), recs[1]]
+        upd_json = tmp_path / "img_recs_upd.json"
+        upd_json.write_text(json.dumps(updated_recs), encoding="utf-8")
+
+        run_dlt_silver(
+            s3_bucket=None,
+            s3_image_prefix=None,
+            input_path=upd_json,
+            errors_path=tmp_path / "errs2.jsonl",
+            dataset_name=silver_schema,
+            pg_dsn=dsn,
+            pipelines_dir=str(tmp_path / "dlt"),
+        )
+        sync_all_gold_tables(dsn, silver_schema=silver_schema, gold_schema=gold_schema)
+
+        with psycopg.connect(dsn) as conn:
+            silver_after = conn.execute(
+                f"SELECT mrp, image_s3_key, image_storage_url FROM {silver_schema}.medicines WHERE medicine_id='1mg_img_1'"
+            ).fetchone()
+            gold_after = conn.execute(
+                f"SELECT image_s3_key, image_storage_url FROM {gold_schema}.medicine_images WHERE medicine_id='1mg_img_1'"
+            ).fetchone()
+        assert float(silver_after[0]) == 12.5
+        assert silver_after[1:] == ("tata-1mg/images/1mg_img_1.jpg", expected_url)
+        assert gold_after == ("tata-1mg/images/1mg_img_1.jpg", expected_url)
     finally:
         with psycopg.connect(dsn) as conn:
             conn.execute(f"DROP SCHEMA IF EXISTS {gold_schema} CASCADE; DROP SCHEMA IF EXISTS {silver_schema} CASCADE;")

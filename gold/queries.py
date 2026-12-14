@@ -122,6 +122,7 @@ def search_medicines(
             m.availability_status,
             img.image_url,
             img.image_s3_key,
+            img.image_storage_url,
             m.source_url,
             m.source_last_updated,
             m.extracted_at,
@@ -129,7 +130,7 @@ def search_medicines(
             m.updated_at
         FROM {g}.medicines m
         LEFT JOIN LATERAL (
-            SELECT mi.image_url, mi.image_s3_key
+            SELECT mi.image_url, mi.image_s3_key, mi.image_storage_url
             FROM {g}.medicine_images mi
             WHERE mi.medicine_id = m.medicine_id
             ORDER BY mi.is_primary DESC, mi.image_order ASC
@@ -228,6 +229,7 @@ def get_substitutes(
             price_per_unit,
             availability_status,
             image_url,
+            image_storage_url,
             source_url,
             created_at,
             updated_at

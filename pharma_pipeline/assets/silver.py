@@ -65,6 +65,7 @@ def silver_postgres_medicines(
         dataset_name=postgres.silver_schema,
         pg_dsn=postgres.dsn,
         pipelines_dir=str(Path("output/.dlt_pipelines") / shard_id),
+        public_base_url=r2.public_base_url,
     )
     meta: dict[str, Any] = {
         "shard": MetadataValue.text(shard_id),

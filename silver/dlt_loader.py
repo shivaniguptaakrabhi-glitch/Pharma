@@ -18,7 +18,13 @@ from psycopg import sql
 from pydantic import ValidationError
 
 from bronze.r2_upload import get_s3_client, list_existing_keys
-from silver.normalize import iter_local_records, iter_s3_records, normalize_record
+from silver.normalize import (
+    build_image_storage_url,
+    compute_content_hash,
+    iter_local_records,
+    iter_s3_records,
+    normalize_record,
+)
 
 load_dotenv()
 logger = logging.getLogger(__name__)
@@ -72,6 +78,7 @@ EXPLICIT_COLUMNS: dict[str, dict[str, Any]] = {
     "protect_from_moisture": {"data_type": "bool"},
     "product_image_url": {"data_type": "text"},
     "image_s3_key": {"data_type": "text"},
+    "image_storage_url": {"data_type": "text"},
     "local_image_path": {"data_type": "text"},
     "manufacturers": {"data_type": "text"},
     "manufacturer_id": {"data_type": "text"},
@@ -203,6 +210,27 @@ def fetch_chunk_hashes(
             return {row[0]: (row[1] or "") for row in cur.fetchall()}
 
 
+def fetch_chunk_image_state(
+    dsn: str,
+    dataset_name: str,
+    medicine_ids: list[str],
+) -> dict[str, tuple[str | None, str | None]]:
+    """Fetch existing (image_s3_key, image_storage_url) so non-verifying runs never overwrite with NULL."""
+    if not medicine_ids or not _table_has_column(dsn, dataset_name, "medicines", "image_s3_key"):
+        return {}
+    has_storage_url = _table_has_column(dsn, dataset_name, "medicines", "image_storage_url")
+    url_sel = sql.SQL("image_storage_url") if has_storage_url else sql.SQL("NULL::TEXT")
+    with psycopg.connect(dsn) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    "SELECT medicine_id, image_s3_key, {url_sel} FROM {schema}.medicines WHERE medicine_id = ANY(%s)"
+                ).format(url_sel=url_sel, schema=sql.Identifier(dataset_name)),
+                (medicine_ids,),
+            )
+            return {row[0]: (row[1], row[2]) for row in cur.fetchall() if row[1] or row[2]}
+
+
 def _get_postgres_merge_counts(
     dsn: str,
     dataset_name: str,
@@ -243,6 +271,7 @@ def make_silver_resources(
     dataset_name: str = "pharma",
     hash_chunk_size: int = 2000,
     source_key: str | None = None,
+    public_base_url: str | None = None,
 ) -> tuple[Any, Any]:
     """Build bounded-memory medicines + quarantine_medicines dlt resources."""
     if hash_chunk_size < 1:
@@ -251,8 +280,27 @@ def make_silver_resources(
     def _flush_chunk(chunk_map: dict[str, dict[str, Any]]) -> Iterator[dict[str, Any]]:
         if not chunk_map:
             return
-        existing = fetch_chunk_hashes(dsn, dataset_name, list(chunk_map.keys())) if dsn else {}
+        med_ids = list(chunk_map.keys())
+        existing = fetch_chunk_hashes(dsn, dataset_name, med_ids) if dsn else {}
+        preserved_imgs = (
+            fetch_chunk_image_state(dsn, dataset_name, med_ids)
+            if (dsn and verified_image_keys is None)
+            else {}
+        )
         for med_id, norm in chunk_map.items():
+            if verified_image_keys is None and med_id in preserved_imgs:
+                prev_key, prev_url = preserved_imgs[med_id]
+                changed_img = False
+                if prev_key and not norm.get("image_s3_key"):
+                    norm["image_s3_key"] = prev_key
+                    changed_img = True
+                if not norm.get("image_storage_url"):
+                    resolved_url = prev_url or build_image_storage_url(norm.get("image_s3_key"), public_base_url)
+                    if resolved_url:
+                        norm["image_storage_url"] = resolved_url
+                        changed_img = True
+                if changed_img:
+                    norm["content_hash"] = compute_content_hash(norm)
             if existing.get(med_id) == norm.get("content_hash"):
                 stats["unchanged"] += 1
                 continue
@@ -276,6 +324,7 @@ def make_silver_resources(
                         raw,
                         s3_image_prefix=s3_image_prefix,
                         verified_image_keys=verified_image_keys,
+                        public_base_url=public_base_url,
                     )
                 except ValidationError as exc:
                     stats["errors"] += 1
@@ -354,6 +403,7 @@ def run_dlt_silver(
     hash_chunk_size: int = 2000,
     destination: Any = "postgres",
     pipelines_dir: str | None = None,
+    public_base_url: str | None = None,
 ) -> dict[str, Any]:
     """Stream normalized records through dlt with chunked content-hash dedup and quarantine."""
     dsn = configure_dlt_postgres_env(pg_dsn) if destination == "postgres" else pg_dsn
@@ -415,6 +465,7 @@ def run_dlt_silver(
         dataset_name=dataset_name,
         hash_chunk_size=hash_chunk_size,
         source_key=source_key,
+        public_base_url=public_base_url,
     )
     load_info = pipeline.run([meds_res, quarantine_res])
     load_info.raise_on_failed_jobs()

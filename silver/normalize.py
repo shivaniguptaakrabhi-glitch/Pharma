@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Iterator
+from urllib.parse import quote
 
 from dotenv import load_dotenv
 from pydantic import AnyUrl, BaseModel, ConfigDict, HttpUrl, ValidationError, field_validator, model_validator
@@ -310,6 +311,7 @@ class NormalizedMedicine(BaseModel):
     product_image_url: HttpUrl | None = None
     product_images: list[HttpUrl] | None = None
     image_s3_key: str | None = None
+    image_storage_url: str | None = None
     local_image_path: str | None = None
 
     manufacturers: str | None = None
@@ -924,15 +926,25 @@ def compute_content_hash(record: dict[str, Any]) -> str:
     ).hexdigest()
 
 
+def build_image_storage_url(image_s3_key: str | None, public_base_url: str | None = None) -> str | None:
+    """Build public object-storage URL from R2_PUBLIC_BASE_URL + URL-encoded image_s3_key."""
+    base = (public_base_url if public_base_url is not None else os.getenv("R2_PUBLIC_BASE_URL", "")).strip()
+    if not image_s3_key or not base:
+        return None
+    encoded_key = quote(image_s3_key.lstrip("/"), safe="/")
+    return f"{base.rstrip('/')}/{encoded_key}"
+
+
 def normalize_record(
     raw: dict[str, Any],
     s3_image_prefix: str | None = None,
     verified_image_keys: set[str] | None = None,
+    public_base_url: str | None = None,
 ) -> dict[str, Any]:
     """Validate and normalize one raw Tata 1mg record, omitting empty fields and preserving extras.
 
-    `image_s3_key` is only set when `verified_image_keys` is provided and
-    confirms the image object actually exists in object storage.
+    `image_s3_key` and `image_storage_url` are only set when `verified_image_keys` is provided
+    and confirms the image object actually exists in object storage.
     """
     model = NormalizedMedicine.model_validate(raw)
     if s3_image_prefix and model.product_image_url and verified_image_keys is not None:
@@ -942,6 +954,13 @@ def normalize_record(
         candidate_key = f"{s3_image_prefix.rstrip('/')}/{model.medicine_id}{ext}"
         if candidate_key in verified_image_keys:
             model.image_s3_key = candidate_key
+            model.image_storage_url = build_image_storage_url(candidate_key, public_base_url)
+        else:
+            model.image_s3_key = None
+            model.image_storage_url = None
+    elif verified_image_keys is not None:
+        model.image_s3_key = None
+        model.image_storage_url = None
 
     dumped = _to_python_json_safe(model.model_dump(mode="python", exclude_none=True))
     cleaned = prune_empty(dumped)
@@ -959,6 +978,7 @@ def run_pipeline(
     s3_image_prefix: str | None,
     s3_out_key: str | None,
     input_fmt: str = "auto",
+    public_base_url: str | None = None,
 ) -> dict[str, int]:
     """Stream raw records, validate/normalize via Pydantic, and write Silver JSON/JSONL + error report."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -992,6 +1012,7 @@ def run_pipeline(
                     raw,
                     s3_image_prefix=s3_image_prefix,
                     verified_image_keys=verified_image_keys,
+                    public_base_url=public_base_url,
                 )
             except ValidationError as exc:
                 err_count += 1
