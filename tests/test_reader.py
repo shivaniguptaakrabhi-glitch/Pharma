@@ -2,6 +2,7 @@
 
 import json
 from decimal import Decimal
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import dlt
@@ -10,7 +11,14 @@ from dlt.pipeline.exceptions import PipelineStepFailed
 from pydantic import ValidationError
 
 import silver.normalize as normalize_mod
-from silver.dlt_loader import fetch_chunk_hashes, make_silver_resources, run_dlt_silver
+from silver.dlt_loader import (
+    abort_pending_source,
+    fetch_chunk_hashes,
+    list_pending_sources,
+    make_silver_resources,
+    recover_pending_source,
+    run_dlt_silver,
+)
 from silver.normalize import (
     JSONStreamError,
     compute_content_hash,
@@ -810,6 +818,16 @@ def test_failed_load_drops_pending_packages_before_next_partition_and_retry(tmp_
     assert stats_c["normalized"] == 5
     assert stats_c["submitted"] == 5
     assert stats_c["dlt_normalized_rows"] == 5
+    assert stats_c["deferred_pending_sources"] == [str(path_b)]
+
+    pending = list_pending_sources(shared_dlt_dir)
+    assert len(pending) == 1
+    assert pending[0]["source_key"] == str(path_b)
+    assert pending[0]["status"] == "deferred"
+    assert pending[0]["stashed_dirs"] and Path(pending[0]["stashed_dirs"][0]).exists()
+
+    with pytest.raises(ValueError):
+        abort_pending_source(shared_dlt_dir)
 
     try:
         if pg_dsn:
@@ -819,17 +837,18 @@ def test_failed_load_drops_pending_packages_before_next_partition_and_retry(tmp_
                 }
             assert ids_after_c == {f"1mg_c_{i}" for i in range(5)}
 
-        # Now retry partition B -> loads partition B cleanly without losing either partition
-        stats_b_retry = run_dlt_silver(
-            input_path=path_b,
-            errors_path=tmp_path / "errs_b_retry.jsonl",
-            dataset_name=schema_name,
+        # Recover deferred partition B deliberately from originating-source registry
+        recovered = recover_pending_source(
+            shared_dlt_dir,
+            source_key=str(path_b),
             pg_dsn=pg_dsn,
             destination=dest,
-            pipelines_dir=shared_dlt_dir,
         )
+        assert len(recovered) == 1
+        stats_b_retry = recovered[0]
         assert stats_b_retry["normalized"] == 5
         assert stats_b_retry["submitted"] == 5
+        assert list_pending_sources(shared_dlt_dir) == []
 
         if pg_dsn:
             with psycopg.connect(pg_dsn) as conn:
@@ -837,9 +856,67 @@ def test_failed_load_drops_pending_packages_before_next_partition_and_retry(tmp_
                     r[0] for r in conn.execute(f"SELECT medicine_id FROM {schema_name}.medicines").fetchall()
                 }
             assert ids_after_retry == {f"1mg_b_{i}" for i in range(5)} | {f"1mg_c_{i}" for i in range(5)}
+
+        # Verify deliberate per-source abort leaves other pending sources untouched
+        path_d = tmp_path / "part_d.json"
+        path_d.write_text(
+            json.dumps([{"medicine_id": "1mg_d_0", "medicineName": "Med D", "medicine_type": "rx"}]),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(real_pipeline_cls, "load", failing_load_once)
+        with pytest.raises(RuntimeError, match="Simulated database outage"):
+            run_dlt_silver(
+                input_path=path_d,
+                errors_path=tmp_path / "errs_d.jsonl",
+                dataset_name=schema_name,
+                pg_dsn=pg_dsn,
+                destination=dest,
+                pipelines_dir=shared_dlt_dir,
+            )
+        monkeypatch.setattr(real_pipeline_cls, "load", orig_load)
+        assert [p["source_key"] for p in list_pending_sources(shared_dlt_dir)] == [str(path_d)]
+        assert abort_pending_source(shared_dlt_dir, source_key=str(path_d)) == 1
+        assert list_pending_sources(shared_dlt_dir) == []
     finally:
         if pg_dsn:
             with psycopg.connect(pg_dsn) as conn:
                 conn.execute(f"DROP SCHEMA IF EXISTS {schema_name} CASCADE")
                 conn.commit()
+
+
+def test_shared_error_log_appends_without_overwriting_and_isolates_quarantine_staging(tmp_path):
+    part1 = tmp_path / "part_01.json"
+    part2 = tmp_path / "part_02.json"
+    part1.write_text(
+        json.dumps([{"medicine_id": "1mg_ok_1"}, {"medicine_id": "", "medicineName": "Bad 1"}]),
+        encoding="utf-8",
+    )
+    part2.write_text(
+        json.dumps([{"medicine_id": "1mg_ok_2"}, {"medicine_id": "", "medicineName": "Bad 2"}]),
+        encoding="utf-8",
+    )
+
+    shared_err_log = tmp_path / "shared_errors.jsonl"
+    out_bucket = (tmp_path / "dlt_out").as_uri()
+
+    s1 = run_dlt_silver(
+        input_path=part1,
+        errors_path=shared_err_log,
+        destination=dlt.destinations.filesystem(bucket_url=out_bucket),
+        pipelines_dir=str(tmp_path / "p1"),
+        max_error_rate=None,
+    )
+    s2 = run_dlt_silver(
+        input_path=part2,
+        errors_path=shared_err_log,
+        destination=dlt.destinations.filesystem(bucket_url=out_bucket),
+        pipelines_dir=str(tmp_path / "p2"),
+        max_error_rate=None,
+    )
+
+    assert s1["quarantined"] == 1 and s1["dlt_quarantine_rows"] == 1
+    assert s2["quarantined"] == 1 and s2["dlt_quarantine_rows"] == 1
+    logged = [json.loads(line) for line in shared_err_log.read_text(encoding="utf-8").splitlines() if line]
+    assert len(logged) == 2
+    assert {row["source_key"] for row in logged} == {str(part1), str(part2)}
 

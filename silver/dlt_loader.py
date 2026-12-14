@@ -7,6 +7,9 @@ import hashlib
 import json
 import logging
 import os
+import re
+import shutil
+import tempfile
 import uuid
 from collections import deque
 from datetime import datetime, timezone
@@ -38,6 +41,7 @@ SILVER_SCHEMA_CONTRACT = {
     "columns": "evolve",
     "data_type": "freeze",
 }
+_SAFE_SLUG_RE = re.compile(r"[^A-Za-z0-9_.-]+")
 
 
 class SilverLockError(RuntimeError):
@@ -172,6 +176,190 @@ def configure_dlt_postgres_env(pg_dsn: str | None = None) -> str | None:
     if dsn:
         os.environ["DESTINATION__POSTGRES__CREDENTIALS"] = dsn
     return dsn
+
+
+def _source_slug(source_key: str | None) -> str:
+    """Derive a collision-resistant filesystem-safe identifier from a source path or S3 URI."""
+    if not source_key:
+        return "default"
+    stem = _SAFE_SLUG_RE.sub("_", Path(source_key.rstrip("/")).stem or "source").strip("_") or "source"
+    digest = hashlib.sha1(source_key.encode("utf-8")).hexdigest()[:8]
+    return f"{stem}_{digest}"
+
+
+def _registry_path(pipelines_dir: str | Path) -> Path:
+    return Path(pipelines_dir) / ".silver_pending_packages.json"
+
+
+def _load_pending_registry(pipelines_dir: str | Path) -> dict[str, Any]:
+    path = _registry_path(pipelines_dir)
+    if not path.exists():
+        return {"active": None, "deferred": {}}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            data.setdefault("active", None)
+            data.setdefault("deferred", {})
+            return data
+    except (OSError, json.JSONDecodeError):
+        pass
+    return {"active": None, "deferred": {}}
+
+
+def _save_pending_registry(pipelines_dir: str | Path, data: dict[str, Any]) -> None:
+    path = _registry_path(pipelines_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
+    tmp.replace(path)
+
+
+def _is_real_pipeline(pipeline: Any) -> bool:
+    return isinstance(getattr(pipeline, "working_dir", None), (str, Path)) and isinstance(
+        getattr(pipeline, "pipelines_dir", None), (str, Path)
+    )
+
+
+def _pending_load_ids(pipeline: Any) -> list[str]:
+    list_ext = getattr(pipeline, "list_extracted_load_packages", None)
+    list_norm = getattr(pipeline, "list_normalized_load_packages", None)
+    ext_pkgs = list(list_ext()) if callable(list_ext) else []
+    norm_pkgs = list(list_norm()) if callable(list_norm) else []
+    return sorted({str(p) for p in (*ext_pkgs, *norm_pkgs)})
+
+
+def _stash_pending_package_dirs(pipeline: Any, pipelines_dir: str | Path, entry: dict[str, Any], load_ids: list[str]) -> list[str]:
+    """Copy pending extracted/normalized dlt package dirs into a per-source recovery directory."""
+    if not _is_real_pipeline(pipeline) or not load_ids:
+        return []
+    working_dir = Path(pipeline.working_dir)
+    slug = _source_slug(entry.get("source_key"))
+    recovery_root = Path(pipelines_dir) / ".silver_recovery" / slug
+    stashed_dirs: list[str] = []
+    for lid in load_ids:
+        for stage_rel in (Path("load") / "normalized" / lid, Path("load") / "new_packages" / lid, Path("normalize") / "extracted" / lid):
+            src_dir = working_dir / stage_rel
+            if src_dir.exists():
+                dst_dir = recovery_root / lid / stage_rel
+                dst_dir.parent.mkdir(parents=True, exist_ok=True)
+                if dst_dir.exists():
+                    shutil.rmtree(dst_dir, ignore_errors=True)
+                shutil.copytree(src_dir, dst_dir)
+                stashed_dirs.append(str(recovery_root / lid))
+    return sorted(set(stashed_dirs))
+
+
+def _remove_stashed_dirs(entry: dict[str, Any]) -> None:
+    for raw_dir in entry.get("stashed_dirs", []) or []:
+        p = Path(raw_dir)
+        if p.exists():
+            shutil.rmtree(p, ignore_errors=True)
+        if p.parent.exists() and not any(p.parent.iterdir()):
+            p.parent.rmdir()
+
+
+def list_pending_sources(
+    pipelines_dir: str | Path,
+    pipeline_name: str = "tata_1mg_silver",
+) -> list[dict[str, Any]]:
+    """Return pending or deferred sources associated with their originating partition/file."""
+    pdir = Path(pipelines_dir)
+    reg = _load_pending_registry(pdir)
+    out: list[dict[str, Any]] = []
+    active = reg.get("active")
+    if isinstance(active, dict) and active.get("source_key"):
+        pending_ids: list[str] = []
+        try:
+            pl = dlt.attach(pipeline_name=pipeline_name, pipelines_dir=str(pdir))
+            pending_ids = _pending_load_ids(pl)
+        except Exception:
+            pending_ids = list(active.get("load_ids") or [])
+        if pending_ids or active.get("status") == "failed":
+            item = dict(active)
+            item["load_ids"] = pending_ids or list(active.get("load_ids") or [])
+            item.setdefault("status", "pending")
+            out.append(item)
+    for src_key in sorted(reg.get("deferred", {})):
+        item = dict(reg["deferred"][src_key])
+        item.setdefault("status", "deferred")
+        out.append(item)
+    return out
+
+
+def abort_pending_source(
+    pipelines_dir: str | Path,
+    *,
+    source_key: str | None = None,
+    abort_all: bool = False,
+    pipeline_name: str = "tata_1mg_silver",
+) -> int:
+    """Deliberately discard pending/deferred state for a specific source_key (or explicit abort_all=True)."""
+    if not source_key and not abort_all:
+        raise ValueError("Specify source_key or set abort_all=True to deliberately abort pending packages.")
+    pdir = Path(pipelines_dir)
+    reg = _load_pending_registry(pdir)
+    aborted = 0
+
+    active = reg.get("active")
+    if isinstance(active, dict) and (abort_all or active.get("source_key") == source_key):
+        try:
+            pl = dlt.attach(pipeline_name=pipeline_name, pipelines_dir=str(pdir))
+            if _pending_load_ids(pl):
+                _abort_pending_packages(pl)
+        except Exception:
+            pass
+        reg["active"] = None
+        aborted += 1
+
+    deferred = dict(reg.get("deferred") or {})
+    targets = list(deferred.keys()) if abort_all else ([source_key] if source_key in deferred else [])
+    for key in targets:
+        _remove_stashed_dirs(deferred[key])
+        deferred.pop(key, None)
+        aborted += 1
+    reg["deferred"] = deferred
+    _save_pending_registry(pdir, reg)
+    return aborted
+
+
+def recover_pending_source(
+    pipelines_dir: str | Path,
+    *,
+    source_key: str | None = None,
+    pg_dsn: str | None = None,
+    destination: Any = "postgres",
+    max_error_rate: float | None = 0.05,
+    hash_chunk_size: int = 2000,
+    loader_file_format: str | None = None,
+    s3_client: Any = None,
+) -> list[dict[str, Any]]:
+    """Deliberately recover and reprocess pending or deferred sources from their originating partition."""
+    pdir = Path(pipelines_dir)
+    pending = list_pending_sources(pdir)
+    if source_key is not None:
+        pending = [item for item in pending if item.get("source_key") == source_key]
+    results: list[dict[str, Any]] = []
+    for entry in pending:
+        input_path = Path(entry["input_path"]) if entry.get("input_path") else None
+        stats = run_dlt_silver(
+            s3_bucket=entry.get("s3_bucket"),
+            s3_key=entry.get("s3_key"),
+            input_path=input_path,
+            s3_image_prefix=entry.get("s3_image_prefix"),
+            errors_path=Path(entry["errors_path"]) if entry.get("errors_path") else None,
+            dataset_name=entry.get("dataset_name", "pharma"),
+            pg_dsn=pg_dsn,
+            input_fmt=entry.get("input_fmt", "auto"),
+            hash_chunk_size=hash_chunk_size,
+            destination=destination,
+            pipelines_dir=str(pdir),
+            public_base_url=entry.get("public_base_url"),
+            max_error_rate=max_error_rate,
+            loader_file_format=loader_file_format,
+            s3_client=s3_client,
+        )
+        results.append(stats)
+    return results
 
 
 class _SilverDb:
@@ -391,11 +579,7 @@ def _abort_pending_packages(pipeline: Any) -> None:
 
 def _has_pending_packages(pipeline: Any) -> bool:
     """Check whether pipeline has pending extracted/normalized packages without tripping mocks."""
-    list_ext = getattr(pipeline, "list_extracted_load_packages", None)
-    list_norm = getattr(pipeline, "list_normalized_load_packages", None)
-    ext_pkgs = list(list_ext()) if callable(list_ext) else []
-    norm_pkgs = list(list_norm()) if callable(list_norm) else []
-    return bool(ext_pkgs or norm_pkgs)
+    return bool(_pending_load_ids(pipeline))
 
 
 def make_silver_resources(
@@ -412,16 +596,31 @@ def make_silver_resources(
     public_base_url: str | None = None,
     max_error_rate: float | None = 0.05,
     quarantine_ids_out: list[str] | None = None,
+    quarantine_staging_path: Path | None = None,
 ) -> tuple[Any, Any]:
-    """Build bounded-memory medicines + quarantine_medicines dlt resources."""
+    """Build bounded-memory medicines + quarantine_medicines dlt resources.
+
+    Appends error entries to `errors_path` without truncating prior logs while writing
+    current-run quarantine rows to `quarantine_staging_path` so `quarantine_medicines`
+    only yields rows from the current run.
+    """
     if hash_chunk_size < 1:
         raise ValueError("hash_chunk_size must be >= 1")
+
+    own_stage_file = False
+    if quarantine_staging_path is None:
+        errors_path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix="quarantine_stage_", suffix=".jsonl", dir=str(errors_path.parent))
+        os.close(fd)
+        quarantine_staging_path = Path(tmp_name)
+        own_stage_file = True
 
     def _record_quarantine(
         raw: dict[str, Any],
         record_idx: int,
         errors: list[dict[str, Any]],
         err_f: Any,
+        stage_f: Any,
     ) -> None:
         stats["errors"] += 1
         stats["quarantined"] += 1
@@ -450,7 +649,10 @@ def make_silver_resources(
             "validation_errors": errors,
             "failed_at": datetime.now(timezone.utc).isoformat(),
         }
-        err_f.write(json.dumps(q_row, ensure_ascii=False, default=str) + "\n")
+        line = json.dumps(q_row, ensure_ascii=False, default=str) + "\n"
+        err_f.write(line)
+        err_f.flush()
+        stage_f.write(line)
 
     def _flush_chunk(chunk_map: dict[str, dict[str, Any]]) -> Iterator[dict[str, Any]]:
         if not chunk_map:
@@ -493,7 +695,10 @@ def make_silver_resources(
     def tata_1mg_medicines() -> Iterator[dict[str, Any]]:
         chunk_map: dict[str, dict[str, Any]] = {}
         seen_hashes: dict[str, str] = {}
-        with errors_path.open("w", encoding="utf-8") as err_f:
+        with (
+            errors_path.open("a", encoding="utf-8") as err_f,
+            quarantine_staging_path.open("w", encoding="utf-8") as stage_f,
+        ):
             for record_idx, raw in enumerate(stream):
                 try:
                     norm = normalize_record(
@@ -503,7 +708,7 @@ def make_silver_resources(
                         public_base_url=public_base_url,
                     )
                 except ValidationError as exc:
-                    _record_quarantine(raw, record_idx, exc.errors(), err_f)
+                    _record_quarantine(raw, record_idx, exc.errors(), err_f, stage_f)
                     continue
 
                 med_id = norm["medicine_id"]
@@ -526,6 +731,7 @@ def make_silver_resources(
                             }
                         ],
                         err_f,
+                        stage_f,
                     )
                     continue
 
@@ -567,13 +773,17 @@ def make_silver_resources(
         schema_contract=SILVER_SCHEMA_CONTRACT,
     )
     def quarantine_medicines() -> Iterator[dict[str, Any]]:
-        if not errors_path.exists():
-            return
-        with errors_path.open("r", encoding="utf-8") as err_f:
-            for line in err_f:
-                stripped = line.strip()
-                if stripped:
-                    yield json.loads(stripped)
+        try:
+            if not quarantine_staging_path.exists():
+                return
+            with quarantine_staging_path.open("r", encoding="utf-8") as stage_f:
+                for line in stage_f:
+                    stripped = line.strip()
+                    if stripped:
+                        yield json.loads(stripped)
+        finally:
+            if own_stage_file and quarantine_staging_path.exists():
+                quarantine_staging_path.unlink(missing_ok=True)
 
     return tata_1mg_medicines(), quarantine_medicines()
 
@@ -583,7 +793,7 @@ def run_dlt_silver(
     s3_key: str | None = None,
     input_path: Path | None = Path("output/1mg_data.json"),
     s3_image_prefix: str | None = "tata-1mg/images",
-    errors_path: Path = Path("output/normalize_errors.jsonl"),
+    errors_path: Path | None = None,
     dataset_name: str = "pharma",
     pg_dsn: str | None = None,
     input_fmt: str = "auto",
@@ -597,7 +807,6 @@ def run_dlt_silver(
 ) -> dict[str, Any]:
     """Stream normalized records through dlt with chunked content-hash dedup and quarantine."""
     dsn = configure_dlt_postgres_env(pg_dsn) if destination == "postgres" else pg_dsn
-    errors_path.parent.mkdir(parents=True, exist_ok=True)
 
     source_etag: str | None = None
     verified_image_keys: set[str] | None = None
@@ -619,6 +828,11 @@ def run_dlt_silver(
     else:
         raise FileNotFoundError("Provide an existing --input file or --s3-bucket + --s3-key.")
 
+    slug = _source_slug(source_key)
+    resolved_errors_path = errors_path if errors_path is not None else Path(f"output/normalize_errors_{slug}.jsonl")
+    resolved_errors_path.parent.mkdir(parents=True, exist_ok=True)
+    resolved_pipelines_dir = pipelines_dir or str(Path("output/.dlt_pipelines") / slug)
+
     stats: dict[str, Any] = {
         "normalized": 0,
         "duplicates": 0,
@@ -627,6 +841,7 @@ def run_dlt_silver(
         "submitted": 0,
         "quarantined": 0,
         "quarantine_pruned": 0,
+        "deferred_pending_sources": [],
         "dlt_normalized_rows": 0,
         "dlt_quarantine_rows": 0,
         "inserted": None,
@@ -643,9 +858,15 @@ def run_dlt_silver(
         "source_etag": source_etag,
     }
 
-    db: _SilverDb | None = None
-    if dsn and destination == "postgres":
-        db = _SilverDb(dsn, dataset_name)
+    fd, stage_tmp = tempfile.mkstemp(
+        prefix=f"quarantine_stage_{slug}_",
+        suffix=".jsonl",
+        dir=str(resolved_errors_path.parent),
+    )
+    os.close(fd)
+    quarantine_staging_path = Path(stage_tmp)
+
+    db: _SilverDb | None = _SilverDb(dsn, dataset_name) if (dsn and destination == "postgres") else None
     try:
         if db is not None:
             db.acquire_writer_lock()
@@ -657,22 +878,74 @@ def run_dlt_silver(
             "pipeline_name": "tata_1mg_silver",
             "destination": destination,
             "dataset_name": dataset_name,
+            "pipelines_dir": resolved_pipelines_dir,
         }
-        if pipelines_dir:
-            pipeline_kwargs["pipelines_dir"] = pipelines_dir
 
-        # Extract medicines completely to EOF before quarantine_medicines reads errors_path
+        # Extract medicines completely to EOF before quarantine_medicines reads quarantine_staging_path
         os.environ["EXTRACT__NEXT_ITEM_MODE"] = "fifo"
 
         pipeline = dlt.pipeline(**pipeline_kwargs)
-        if _has_pending_packages(pipeline):
+        real_pipeline = _is_real_pipeline(pipeline)
+        pending_ids = _pending_load_ids(pipeline)
+
+        if real_pipeline:
+            reg = _load_pending_registry(resolved_pipelines_dir)
+            if pending_ids:
+                active_entry = reg.get("active")
+                owner_key = active_entry.get("source_key") if isinstance(active_entry, dict) else None
+                if owner_key and owner_key != source_key:
+                    stashed_dirs = _stash_pending_package_dirs(pipeline, resolved_pipelines_dir, active_entry, pending_ids)
+                    deferred_entry = dict(active_entry)
+                    deferred_entry.update(
+                        {
+                            "load_ids": pending_ids,
+                            "stashed_dirs": stashed_dirs,
+                            "deferred_at": datetime.now(timezone.utc).isoformat(),
+                            "deferred_by": source_key,
+                            "status": "deferred",
+                        }
+                    )
+                    reg.setdefault("deferred", {})[owner_key] = deferred_entry
+                    stats["deferred_pending_sources"].append(owner_key)
+                    logger.warning(
+                        "Preserved pending dlt packages %s from originating source '%s' into recovery store before running '%s'.",
+                        pending_ids,
+                        owner_key,
+                        source_key,
+                    )
+                else:
+                    logger.warning(
+                        "Aborting pending dlt packages %s for originating source '%s' before retry.",
+                        pending_ids,
+                        owner_key or source_key,
+                    )
+                _abort_pending_packages(pipeline)
+                reg["active"] = None
+                _save_pending_registry(resolved_pipelines_dir, reg)
+
+            reg["active"] = {
+                "source_key": source_key,
+                "s3_bucket": s3_bucket,
+                "s3_key": s3_key,
+                "input_path": str(input_path) if input_path is not None else None,
+                "input_fmt": input_fmt,
+                "s3_image_prefix": s3_image_prefix,
+                "errors_path": str(resolved_errors_path),
+                "dataset_name": dataset_name,
+                "public_base_url": public_base_url,
+                "pipelines_dir": resolved_pipelines_dir,
+                "started_at": datetime.now(timezone.utc).isoformat(),
+                "status": "pending",
+            }
+            _save_pending_registry(resolved_pipelines_dir, reg)
+        elif pending_ids:
             logger.warning("Aborting pending dlt packages from a previous failed run before loading %s", source_key)
             _abort_pending_packages(pipeline)
 
         current_quarantine_ids: list[str] = []
         meds_res, quarantine_res = make_silver_resources(
             stream,
-            errors_path=errors_path,
+            errors_path=resolved_errors_path,
             stats=stats,
             s3_image_prefix=s3_image_prefix,
             verified_image_keys=verified_image_keys,
@@ -683,6 +956,7 @@ def run_dlt_silver(
             public_base_url=public_base_url,
             max_error_rate=max_error_rate,
             quarantine_ids_out=current_quarantine_ids,
+            quarantine_staging_path=quarantine_staging_path,
         )
 
         run_kwargs: dict[str, Any] = {}
@@ -695,10 +969,31 @@ def run_dlt_silver(
             root = _find_unwrapped_cause(exc)
             if root is not None:
                 _abort_pending_packages(pipeline)
+                if real_pipeline:
+                    reg = _load_pending_registry(resolved_pipelines_dir)
+                    reg["active"] = None
+                    _save_pending_registry(resolved_pipelines_dir, reg)
                 raise root from exc
+            if real_pipeline:
+                reg = _load_pending_registry(resolved_pipelines_dir)
+                if isinstance(reg.get("active"), dict):
+                    reg["active"]["load_ids"] = _pending_load_ids(pipeline)
+                    reg["active"]["status"] = "failed"
+                    reg["active"]["error"] = str(exc)
+                    _save_pending_registry(resolved_pipelines_dir, reg)
             raise
 
         load_info.raise_on_failed_jobs()
+
+        if real_pipeline:
+            reg = _load_pending_registry(resolved_pipelines_dir)
+            if isinstance(reg.get("active"), dict) and reg["active"].get("source_key") == source_key:
+                reg["active"] = None
+            deferred = reg.get("deferred") or {}
+            if source_key in deferred:
+                _remove_stashed_dirs(deferred.pop(source_key))
+            reg["deferred"] = deferred
+            _save_pending_registry(resolved_pipelines_dir, reg)
 
         loads_ids = list(getattr(load_info, "loads_ids", []) or [])
         stats["loads_ids"] = loads_ids
@@ -742,6 +1037,7 @@ def run_dlt_silver(
         logger.info("dlt load complete -> schema '%s': %s", dataset_name, stats)
         return stats
     finally:
+        quarantine_staging_path.unlink(missing_ok=True)
         if db is not None:
             db.close()
 
@@ -751,18 +1047,39 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     parser = argparse.ArgumentParser(description="Stream normalized Tata 1mg data into PostgreSQL (pharma_db.pharma) via dlt.")
     parser.add_argument("--s3-bucket", default=os.getenv("R2_BUCKET_NAME") or os.getenv("S3_BUCKET_NAME"))
-    parser.add_argument("--s3-key", default=None, help="R2/S3 key to stream (e.g. tata-1mg/1mg_data.json).")
+    parser.add_argument("--s3-key", default=None, help="R2/S3 key to stream (e.g. tata-1mg/partitions/part_01.json).")
     parser.add_argument("--input", type=Path, default=Path("output/1mg_data.json"))
     parser.add_argument("--input-format", choices=("auto", "json", "jsonl"), default="auto")
     parser.add_argument("--s3-image-prefix", default="tata-1mg/images")
-    parser.add_argument("--errors", type=Path, default=Path("output/normalize_errors.jsonl"))
+    parser.add_argument("--errors", type=Path, default=None, help="Append-only error log path (defaults per source).")
+    parser.add_argument("--pipelines-dir", default=None, help="dlt working directory (defaults per source).")
     parser.add_argument("--dataset", default="pharma", help="Target PostgreSQL schema name.")
     parser.add_argument("--pg-dsn", default=None, help="Optional PostgreSQL connection URI (pharma_db).")
     parser.add_argument("--hash-chunk-size", type=int, default=2000, help="Bounded chunk size for content_hash DB lookup.")
     parser.add_argument("--max-error-rate", type=float, default=0.05, help="Fail before loading if error rate exceeds this threshold.")
     parser.add_argument("--no-quality-gate", action="store_true", help="Disable the pre-load quality error-rate gate.")
     parser.add_argument("--loader-file-format", choices=("insert_values", "csv"), default=None)
+    parser.add_argument("--list-pending", action="store_true", help="List pending/deferred sources in --pipelines-dir.")
+    parser.add_argument("--recover-pending", action="store_true", help="Recover and reprocess pending/deferred sources.")
+    parser.add_argument("--abort-pending-source", default=None, help="Deliberately abort pending package for this source_key.")
     args = parser.parse_args()
+
+    if args.list_pending or args.recover_pending or args.abort_pending_source:
+        pdir = args.pipelines_dir or "output/.dlt_pipelines"
+        if args.list_pending:
+            print(json.dumps(list_pending_sources(pdir), indent=2))
+            return
+        if args.abort_pending_source:
+            removed = abort_pending_source(pdir, source_key=args.abort_pending_source)
+            logger.info("Aborted %d pending entry/entries for source '%s'.", removed, args.abort_pending_source)
+            return
+        recover_pending_source(
+            pdir,
+            pg_dsn=args.pg_dsn,
+            max_error_rate=None if args.no_quality_gate else args.max_error_rate,
+            loader_file_format=args.loader_file_format,
+        )
+        return
 
     run_dlt_silver(
         s3_bucket=args.s3_bucket,
@@ -774,6 +1091,7 @@ def main() -> None:
         pg_dsn=args.pg_dsn,
         input_fmt=args.input_format,
         hash_chunk_size=args.hash_chunk_size,
+        pipelines_dir=args.pipelines_dir,
         max_error_rate=None if args.no_quality_gate else args.max_error_rate,
         loader_file_format=args.loader_file_format,
     )

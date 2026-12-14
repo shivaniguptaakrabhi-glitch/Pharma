@@ -1001,7 +1001,7 @@ def run_pipeline(
 
     with (
         output_path.open("w", encoding="utf-8") as out_f,
-        errors_path.open("w", encoding="utf-8") as err_f,
+        errors_path.open("a", encoding="utf-8") as err_f,
     ):
         if fmt == "json":
             out_f.write("[\n")
