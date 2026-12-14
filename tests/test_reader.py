@@ -746,16 +746,16 @@ def test_run_dlt_silver_preserves_all_quarantined_rows_across_multiple_hash_chun
                 conn.commit()
 
 
-def test_failed_load_drops_pending_packages_before_next_shard_and_retry(tmp_path, monkeypatch):
+def test_failed_load_drops_pending_packages_before_next_partition_and_retry(tmp_path, monkeypatch):
     import os
     import dlt as _dlt
 
-    shard_b_recs = [{"medicine_id": f"1mg_b_{i}", "medicineName": f"Med B {i}", "medicine_type": "rx"} for i in range(5)]
-    shard_c_recs = [{"medicine_id": f"1mg_c_{i}", "medicineName": f"Med C {i}", "medicine_type": "rx"} for i in range(5)]
+    part_b_recs = [{"medicine_id": f"1mg_b_{i}", "medicineName": f"Med B {i}", "medicine_type": "rx"} for i in range(5)]
+    part_c_recs = [{"medicine_id": f"1mg_c_{i}", "medicineName": f"Med C {i}", "medicine_type": "rx"} for i in range(5)]
     path_b = tmp_path / "part_b.json"
     path_c = tmp_path / "part_c.json"
-    path_b.write_text(json.dumps(shard_b_recs), encoding="utf-8")
-    path_c.write_text(json.dumps(shard_c_recs), encoding="utf-8")
+    path_b.write_text(json.dumps(part_b_recs), encoding="utf-8")
+    path_c.write_text(json.dumps(part_c_recs), encoding="utf-8")
 
     shared_dlt_dir = str(tmp_path / "shared_dlt_pipelines")
     pg_dsn = os.getenv("TEST_DATABASE_URL") or os.getenv("DATABASE_URL")
@@ -772,7 +772,7 @@ def test_failed_load_drops_pending_packages_before_next_shard_and_retry(tmp_path
             conn.execute(f"DROP SCHEMA IF EXISTS {schema_name} CASCADE")
             conn.commit()
 
-    # Simulate outage during dlt load step AFTER extract + normalize staged a pending package for shard B
+    # Simulate outage during dlt load step AFTER extract + normalize staged a pending package for partition B
     real_pipeline_cls = type(_dlt.pipeline(pipeline_name="probe_cls", pipelines_dir=shared_dlt_dir))
     orig_load = real_pipeline_cls.load
 
@@ -790,7 +790,7 @@ def test_failed_load_drops_pending_packages_before_next_shard_and_retry(tmp_path
             pipelines_dir=shared_dlt_dir,
         )
 
-    # Restore healthy load and run shard C in the same shared pipelines_dir
+    # Restore healthy load and run partition C in the same shared pipelines_dir
     monkeypatch.setattr(real_pipeline_cls, "load", orig_load)
     stats_c = run_dlt_silver(
         input_path=path_c,
@@ -812,7 +812,7 @@ def test_failed_load_drops_pending_packages_before_next_shard_and_retry(tmp_path
                 }
             assert ids_after_c == {f"1mg_c_{i}" for i in range(5)}
 
-        # Now retry shard B -> loads shard B cleanly without losing either shard
+        # Now retry partition B -> loads partition B cleanly without losing either partition
         stats_b_retry = run_dlt_silver(
             input_path=path_b,
             errors_path=tmp_path / "errs_b_retry.jsonl",

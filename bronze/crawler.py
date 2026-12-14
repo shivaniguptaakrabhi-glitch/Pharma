@@ -311,12 +311,20 @@ async def run_mapped_crawl(
     map_source: str = "sitemap+cc+wayback+robots+feed+homepage",
     map_concurrency: int = 10,
     map_timeout: int = 1800,
-    shard_index: int = 1,
-    total_shards: int = 1,
+    shard_index: int | None = None,
+    total_shards: int | None = None,
+    partition_index: int = 1,
+    total_partitions: int = 1,
 ) -> None:
-    """Map and filter Tata 1mg URLs via DomainMapper, optionally shard, and crawl directly."""
-    if total_shards < 1 or not (1 <= shard_index <= total_shards):
-        raise ValueError(f"Invalid shard configuration: shard_index={shard_index}, total_shards={total_shards}")
+    """Map and filter Tata 1mg URLs via DomainMapper, optionally partition, and crawl directly."""
+    if shard_index is not None:
+        partition_index = shard_index
+    if total_shards is not None:
+        total_partitions = total_shards
+    if total_partitions < 1 or not (1 <= partition_index <= total_partitions):
+        raise ValueError(
+            f"Invalid partition configuration: partition_index={partition_index}, total_partitions={total_partitions}"
+        )
 
     urls = await map_required_urls(
         domain="1mg.com",
@@ -325,10 +333,10 @@ async def run_mapped_crawl(
         concurrency=map_concurrency,
         source_timeout=map_timeout,
     )
-    if total_shards > 1:
-        target = shard_index - 1
-        urls = [u for u in urls if (zlib.crc32(u.encode("utf-8")) % total_shards) == target]
-        logger.info("Shard %d/%d selected %d URLs", shard_index, total_shards, len(urls))
+    if total_partitions > 1:
+        target = partition_index - 1
+        urls = [u for u in urls if (zlib.crc32(u.encode("utf-8")) % total_partitions) == target]
+        logger.info("Partition %d/%d selected %d URLs", partition_index, total_partitions, len(urls))
 
     await run_urls(
         urls=urls,
@@ -364,8 +372,22 @@ def main() -> None:
     parser.add_argument("--output", type=Path, default=None)
     parser.add_argument("--state-db", type=Path, default=None)
     parser.add_argument("--format", choices=("json", "jsonl"), default="json", help="Output single JSON array or JSONL.")
-    parser.add_argument("--shard-index", type=int, default=1, help="1-based shard index when splitting crawl across workers.")
-    parser.add_argument("--total-shards", type=int, default=1, help="Total number of deterministic URL shards (e.g. 10).")
+    parser.add_argument(
+        "--partition-index",
+        "--shard-index",
+        dest="partition_index",
+        type=int,
+        default=1,
+        help="1-based partition index when splitting crawl across workers.",
+    )
+    parser.add_argument(
+        "--total-partitions",
+        "--total-shards",
+        dest="total_partitions",
+        type=int,
+        default=1,
+        help="Total number of deterministic URL partitions (e.g. 10).",
+    )
     parser.add_argument("--concurrency", type=int, default=10)
     parser.add_argument("--limit", type=int, default=None, help="Max URLs to process in this run.")
     parser.add_argument("--delay", type=float, default=0.0, help="Optional per-request delay in seconds.")
@@ -381,9 +403,9 @@ def main() -> None:
 
     images_dir = args.images_dir if args.download_images else None
     html_dir = args.html_dir if args.save_html else None
-    if args.total_shards > 1:
-        default_output = Path(f"output/shards/part_{args.shard_index:02d}.json")
-        default_state = Path(f"output/crawl_state_part_{args.shard_index:02d}.sqlite")
+    if args.total_partitions > 1:
+        default_output = Path(f"output/partitions/part_{args.partition_index:02d}.json")
+        default_state = Path(f"output/crawl_state_part_{args.partition_index:02d}.sqlite")
     else:
         default_output = Path("output/1mg_data.json")
         default_state = Path("output/crawl_state.sqlite")
@@ -407,8 +429,8 @@ def main() -> None:
                 map_source=args.map_source,
                 map_concurrency=args.map_concurrency,
                 map_timeout=args.map_timeout,
-                shard_index=args.shard_index,
-                total_shards=args.total_shards,
+                partition_index=args.partition_index,
+                total_partitions=args.total_partitions,
             )
         )
 

@@ -20,10 +20,10 @@ End-to-end pipeline: **Crawler (Bronze) -> Cloudflare R2 -> dlt Silver (PostgreS
 
 ### 1. Crawl (Bronze CLI, outside Dagster)
 
-Run sharded crawls (10 deterministic URL shards matching Dagster partitions `part_01`..`part_10`):
+Run partitioned crawls (10 deterministic URL partitions matching Dagster partitions `part_01`..`part_10`; legacy flags `--shard-index` / `--total-shards` remain supported aliases):
 
 ```bash
-python -m bronze.crawler --shard-index 1 --total-shards 10 --concurrency 10 --download-images
+python -m bronze.crawler --partition-index 1 --total-partitions 10 --concurrency 10 --download-images
 ```
 
 Optional: pass `--save-html` to also archive gzip-compressed HTML (`output/raw/<medicine_id>.html.gz`) so new fields can later be extracted without re-crawling via:
@@ -34,15 +34,15 @@ python -m bronze.reparse --raw-dir output/raw --output output/1mg_data_reparsed.
 
 ### 2. Upload to Cloudflare R2
 
-Upload crawled shard JSONs (`<prefix>/shards/part_XX.json`), downloaded images (`<prefix>/images/`), and optional raw HTML archives (`<prefix>/raw/`):
+Upload crawled partition JSONs (`<prefix>/partitions/part_XX.json`; `--shards-dir` remains a supported alias), downloaded images (`<prefix>/images/`), and optional raw HTML archives (`<prefix>/raw/`):
 
 ```bash
-python -m bronze.r2_upload --shards-dir output/shards
+python -m bronze.r2_upload --partitions-dir output/partitions
 ```
 
 ### 3. Silver (`dlt` -> PostgreSQL `pharma` schema)
 
-Load from local JSON or R2 directly (or let Dagster's `r2_shards_sensor` trigger `silver_job` partitions automatically):
+Load from local JSON or R2 directly (or let Dagster's `r2_partitions_sensor` trigger `silver_job` partitions automatically):
 
 ```bash
 python -m silver.dlt_loader --input output/1mg_data.json --pg-dsn "$DATABASE_URL"
@@ -64,7 +64,7 @@ docker compose up --build -d
 ```
 
 - Dagster UI: `http://localhost:3000`
-- Sensors: `r2_shards_sensor` watches `<prefix>/shards/` by ETag -> triggers `silver_job` partitions; `silver_to_gold_sensor` triggers `gold_job` once all 10 Silver partitions have materialized.
+- Sensors: `r2_partitions_sensor` watches `<prefix>/partitions/` (with fallback to legacy `<prefix>/shards/`) by ETag -> triggers `silver_job` partitions; `silver_to_gold_sensor` triggers `gold_job` once all 10 Silver partitions have materialized.
 
 ## Tests
 

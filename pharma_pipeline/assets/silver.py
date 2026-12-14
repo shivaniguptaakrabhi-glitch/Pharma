@@ -1,4 +1,4 @@
-"""Silver-stage partitioned Dagster asset and blocking check: R2 shards -> streaming dlt PostgreSQL."""
+"""Silver-stage partitioned Dagster asset and blocking check: R2 partitions -> streaming dlt PostgreSQL."""
 
 import logging
 from pathlib import Path
@@ -20,12 +20,13 @@ from dagster import (
 from pharma_pipeline.resources import PostgresResource, R2Resource
 from silver.dlt_loader import run_dlt_silver
 
-SHARDS_PARTITIONS = StaticPartitionsDefinition([f"part_{i:02d}" for i in range(1, 11)])
+SILVER_PARTITIONS = StaticPartitionsDefinition([f"part_{i:02d}" for i in range(1, 11)])
+SHARDS_PARTITIONS = SILVER_PARTITIONS
 logger = logging.getLogger(__name__)
 
 
 class SilverRunConfig(Config):
-    """Optional overrides when running a Silver shard from R2 or local disk."""
+    """Optional overrides when running a Silver partition from R2 or local disk."""
 
     use_r2_source: bool = True
     json_path: str = ""
@@ -34,7 +35,7 @@ class SilverRunConfig(Config):
 
 @asset(
     group_name="silver",
-    partitions_def=SHARDS_PARTITIONS,
+    partitions_def=SILVER_PARTITIONS,
     check_specs=[
         AssetCheckSpec(
             name="silver_quality_check",
@@ -51,24 +52,27 @@ def silver_postgres_medicines(
     r2: R2Resource,
     postgres: PostgresResource,
 ):
-    """Incrementally parse one Bronze shard, load into Postgres via dlt, and emit partition check."""
-    shard_id = context.partition_key
-    r2_key = config.r2_json_key or r2.shard_json_key(shard_id)
-    local_path = Path(config.json_path or f"output/shards/{shard_id}.json")
+    """Incrementally parse one Bronze partition, load into Postgres via dlt, and emit partition check."""
+    partition_id = context.partition_key
+    r2_key = config.r2_json_key or r2.partition_json_key(partition_id)
+    default_local = Path(f"output/partitions/{partition_id}.json")
+    legacy_local = Path(f"output/shards/{partition_id}.json")
+    resolved_local = default_local if (default_local.exists() or not legacy_local.exists()) else legacy_local
+    local_path = Path(config.json_path or resolved_local)
 
     stats = run_dlt_silver(
         s3_bucket=r2.bucket_name if config.use_r2_source else None,
         s3_key=r2_key if config.use_r2_source else None,
         input_path=local_path,
         s3_image_prefix=r2.image_prefix() if config.use_r2_source else None,
-        errors_path=Path(f"output/normalize_errors_{shard_id}.jsonl"),
+        errors_path=Path(f"output/normalize_errors_{partition_id}.jsonl"),
         dataset_name=postgres.silver_schema,
         pg_dsn=postgres.dsn,
-        pipelines_dir=str(Path("output/.dlt_pipelines") / shard_id),
+        pipelines_dir=str(Path("output/.dlt_pipelines") / partition_id),
         public_base_url=r2.public_base_url,
     )
     meta: dict[str, Any] = {
-        "shard": MetadataValue.text(shard_id),
+        "partition": MetadataValue.text(partition_id),
         "normalized_records": stats["normalized"],
         "unchanged_skipped": stats["unchanged"],
         "submitted_records": stats["submitted"],
@@ -90,15 +94,15 @@ def silver_postgres_medicines(
     ok = stats["normalized"]
     err = stats["errors"]
     quarantined = stats.get("quarantined", err)
-    logger.info("Silver shard %s loaded: normalized=%d unchanged=%d", shard_id, ok, stats.get("unchanged", 0))
+    logger.info("Silver partition %s loaded: normalized=%d unchanged=%d", partition_id, ok, stats.get("unchanged", 0))
     if quarantined > 0:
-        logger.warning("Silver shard %s quarantined %d records (errors=%d)", shard_id, quarantined, err)
+        logger.warning("Silver partition %s quarantined %d records (errors=%d)", partition_id, quarantined, err)
     yield Output(stats, metadata=meta)
     total = ok + err
     error_rate = (err / total) if total > 0 else 1.0
     passed = ok > 0 and error_rate < 0.05
     check_meta: dict[str, Any] = {
-        "shard": MetadataValue.text(shard_id),
+        "partition": MetadataValue.text(partition_id),
         "normalized": ok,
         "unchanged": stats.get("unchanged", 0),
         "submitted": stats.get("submitted", ok),

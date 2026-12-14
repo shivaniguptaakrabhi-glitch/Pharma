@@ -1,4 +1,4 @@
-"""Dagster definition sanity tests: silver/gold, shard partitions, inline check, 2 jobs."""
+"""Dagster definition sanity tests: silver/gold, static partitions, inline check, 2 jobs."""
 
 import json
 from unittest.mock import patch
@@ -13,7 +13,7 @@ from pharma_pipeline.assets.gold import (
     gold_medicines,
     gold_quality_check,
 )
-from pharma_pipeline.assets.silver import SHARDS_PARTITIONS, silver_postgres_medicines
+from pharma_pipeline.assets.silver import SILVER_PARTITIONS, silver_postgres_medicines
 
 
 def test_dagster_defs_structure():
@@ -25,9 +25,9 @@ def test_dagster_defs_structure():
         "gold_child_tables",
     }
 
-    assert isinstance(SHARDS_PARTITIONS, StaticPartitionsDefinition)
-    assert SHARDS_PARTITIONS.get_partition_keys() == [f"part_{i:02d}" for i in range(1, 11)]
-    assert silver_postgres_medicines.partitions_def == SHARDS_PARTITIONS
+    assert isinstance(SILVER_PARTITIONS, StaticPartitionsDefinition)
+    assert SILVER_PARTITIONS.get_partition_keys() == [f"part_{i:02d}" for i in range(1, 11)]
+    assert silver_postgres_medicines.partitions_def == SILVER_PARTITIONS
     assert gold_medicines.partitions_def is None
     assert gold_child_tables.partitions_def is None
 
@@ -36,14 +36,14 @@ def test_dagster_defs_structure():
     assert next(iter(gold_quality_check.check_specs)).blocking is True
     assert next(iter(gold_child_quality_check.check_specs)).blocking is True
 
-    # Only 2 jobs, no schedules, 2 event-driven sensors (R2 shards -> silver, silver complete -> gold)
+    # Only 2 jobs, no schedules, 2 event-driven sensors (R2 partitions -> silver, silver complete -> gold)
     silver_job = defs.resolve_job_def("silver_job")
     gold_job = defs.resolve_job_def("gold_job")
-    assert silver_job.partitions_def == SHARDS_PARTITIONS
+    assert silver_job.partitions_def == SILVER_PARTITIONS
     assert gold_job.partitions_def is None
     assert len(defs.jobs) == 2
     assert not (defs.schedules or [])
-    assert {s.name for s in (defs.sensors or [])} == {"r2_shards_sensor", "silver_to_gold_sensor"}
+    assert {s.name for s in (defs.sensors or [])} == {"r2_partitions_sensor", "silver_to_gold_sensor"}
 
 
 def test_silver_job_single_partition_in_process_pass_and_high_error_fail(monkeypatch, tmp_path, caplog):
@@ -99,14 +99,14 @@ def test_silver_job_single_partition_in_process_pass_and_high_error_fail(monkeyp
     assert evals_bad[0].metadata["error_rate"].value == 0.1
 
 
-def test_r2_upload_shards_dir_and_r2_shards_sensor(monkeypatch, tmp_path):
+def test_r2_upload_partitions_dir_and_r2_partitions_sensor_with_legacy_fallback(monkeypatch, tmp_path):
     import boto3
     from dagster import RunRequest, SkipReason, build_sensor_context
     from moto import mock_aws
 
-    from bronze.r2_upload import upload_shards_to_s3
+    from bronze.r2_upload import upload_partitions_to_s3
     from pharma_pipeline.resources import R2Resource
-    from pharma_pipeline.sensors import r2_shards_sensor
+    from pharma_pipeline.sensors import r2_partitions_sensor
 
     monkeypatch.setenv("R2_ACCOUNT_ID", "")
     monkeypatch.setenv("R2_ENDPOINT_URL", "")
@@ -117,17 +117,29 @@ def test_r2_upload_shards_dir_and_r2_shards_sensor(monkeypatch, tmp_path):
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test")
     monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
 
-    shards_dir = tmp_path / "shards"
-    shards_dir.mkdir()
-    (shards_dir / "part_01.json").write_text(json.dumps([{"medicine_id": "1mg_1"}]), encoding="utf-8")
-    (shards_dir / "part_02.json").write_text(json.dumps([{"medicine_id": "1mg_2"}]), encoding="utf-8")
+    partitions_dir = tmp_path / "partitions"
+    partitions_dir.mkdir()
+    (partitions_dir / "part_01.json").write_text(json.dumps([{"medicine_id": "1mg_1"}]), encoding="utf-8")
+    (partitions_dir / "part_02.json").write_text(json.dumps([{"medicine_id": "1mg_2"}]), encoding="utf-8")
 
     with mock_aws():
         s3 = boto3.client("s3", region_name="us-east-1")
         s3.create_bucket(Bucket="pharma-test-bucket")
 
-        keys = upload_shards_to_s3(shards_dir, bucket="pharma-test-bucket", prefix="tata-1mg/shards")
-        assert keys == ["tata-1mg/shards/part_01.json", "tata-1mg/shards/part_02.json"]
+        keys = upload_partitions_to_s3(partitions_dir, bucket="pharma-test-bucket", prefix="tata-1mg/partitions")
+        assert keys == ["tata-1mg/partitions/part_01.json", "tata-1mg/partitions/part_02.json"]
+
+        # Put part_03 only in legacy shards/ (fallback), and put a stale copy of part_01 in shards/ (ignored)
+        s3.put_object(
+            Bucket="pharma-test-bucket",
+            Key="tata-1mg/shards/part_01.json",
+            Body=json.dumps([{"medicine_id": "1mg_legacy_ignored"}]),
+        )
+        s3.put_object(
+            Bucket="pharma-test-bucket",
+            Key="tata-1mg/shards/part_03.json",
+            Body=json.dumps([{"medicine_id": "1mg_3"}]),
+        )
 
         r2 = R2Resource(
             account_id="",
@@ -139,23 +151,26 @@ def test_r2_upload_shards_dir_and_r2_shards_sensor(monkeypatch, tmp_path):
             prefix="tata-1mg",
         )
         ctx = build_sensor_context(resources={"r2": r2})
-        reqs1 = list(r2_shards_sensor(ctx))
+        reqs1 = list(r2_partitions_sensor(ctx))
         assert all(isinstance(r, RunRequest) for r in reqs1)
-        assert [r.partition_key for r in reqs1] == ["part_01", "part_02"]
+        assert [r.partition_key for r in reqs1] == ["part_01", "part_02", "part_03"]
+        # part_03 resolved via legacy shards/ passes explicit r2_json_key override
+        assert not reqs1[0].run_config
+        assert reqs1[2].run_config["ops"]["silver_postgres_medicines"]["config"]["r2_json_key"] == "tata-1mg/shards/part_03.json"
 
         # Unchanged ETags -> SkipReason
         ctx2 = build_sensor_context(cursor=ctx.cursor, resources={"r2": r2})
-        res2 = r2_shards_sensor(ctx2)
+        res2 = r2_partitions_sensor(ctx2)
         assert isinstance(res2, SkipReason)
 
         # Modify part_01 -> new ETag triggers only part_01
         s3.put_object(
             Bucket="pharma-test-bucket",
-            Key="tata-1mg/shards/part_01.json",
-            Body=json.dumps([{"medicine_id": "1mg_1"}, {"medicine_id": "1mg_3"}]),
+            Key="tata-1mg/partitions/part_01.json",
+            Body=json.dumps([{"medicine_id": "1mg_1"}, {"medicine_id": "1mg_4"}]),
         )
         ctx3 = build_sensor_context(cursor=ctx2.cursor, resources={"r2": r2})
-        reqs3 = list(r2_shards_sensor(ctx3))
+        reqs3 = list(r2_partitions_sensor(ctx3))
         assert [r.partition_key for r in reqs3] == ["part_01"]
 
 
@@ -370,7 +385,7 @@ def test_silver_job_partition_execution_with_moto_r2(monkeypatch, tmp_path):
         s3.create_bucket(Bucket="pharma-r2-dagster-test")
         s3.put_object(
             Bucket="pharma-r2-dagster-test",
-            Key="tata-1mg/shards/part_01.json",
+            Key="tata-1mg/partitions/part_01.json",
             Body=json.dumps(sample_records),
             ContentType="application/json",
         )
@@ -493,3 +508,68 @@ def test_gold_job_succeeds_from_empty_gold_schema(monkeypatch, tmp_path):
         with psycopg.connect(live_dsn) as conn:
             conn.execute(f"DROP SCHEMA IF EXISTS {gold_schema} CASCADE; DROP SCHEMA IF EXISTS {silver_schema} CASCADE;")
             conn.commit()
+
+
+def test_cli_partition_flags_and_legacy_shard_aliases(monkeypatch, tmp_path):
+    import sys
+    from pathlib import Path
+
+    import boto3
+    from moto import mock_aws
+
+    from bronze import crawler, r2_upload
+
+    captured: list[dict] = []
+
+    async def _fake_run_mapped_crawl(**kwargs):
+        captured.append(kwargs)
+
+    monkeypatch.setattr(crawler, "run_mapped_crawl", _fake_run_mapped_crawl)
+
+    # New --partition-index / --total-partitions flags default to output/partitions/
+    monkeypatch.setattr(sys, "argv", ["bronze.crawler", "--partition-index", "2", "--total-partitions", "10"])
+    crawler.main()
+    assert captured[-1]["partition_index"] == 2
+    assert captured[-1]["total_partitions"] == 10
+    assert captured[-1]["output_path"] == Path("output/partitions/part_02.json")
+
+    # Legacy --shard-index / --total-shards aliases still work identically
+    monkeypatch.setattr(sys, "argv", ["bronze.crawler", "--shard-index", "3", "--total-shards", "10"])
+    crawler.main()
+    assert captured[-1]["partition_index"] == 3
+    assert captured[-1]["total_partitions"] == 10
+    assert captured[-1]["output_path"] == Path("output/partitions/part_03.json")
+
+    # Legacy --shards-dir CLI alias on bronze.r2_upload uploads to <prefix>/partitions/
+    parts_dir = tmp_path / "parts"
+    parts_dir.mkdir()
+    (parts_dir / "part_01.json").write_text("[]", encoding="utf-8")
+    monkeypatch.setenv("R2_ACCOUNT_ID", "")
+    monkeypatch.setenv("R2_ENDPOINT_URL", "")
+    monkeypatch.setenv("S3_ENDPOINT_URL", "")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test")
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
+    with mock_aws():
+        s3 = boto3.client("s3", region_name="us-east-1")
+        s3.create_bucket(Bucket="cli-test-bucket")
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "bronze.r2_upload",
+                "--bucket",
+                "cli-test-bucket",
+                "--prefix",
+                "tata-1mg",
+                "--shards-dir",
+                str(parts_dir),
+                "--images-dir",
+                str(tmp_path / "no_imgs"),
+                "--raw-dir",
+                str(tmp_path / "no_raw"),
+            ],
+        )
+        r2_upload.main()
+        listed = [o["Key"] for o in s3.list_objects_v2(Bucket="cli-test-bucket").get("Contents", [])]
+        assert listed == ["tata-1mg/partitions/part_01.json"]

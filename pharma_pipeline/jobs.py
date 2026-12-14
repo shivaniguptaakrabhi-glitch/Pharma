@@ -1,4 +1,4 @@
-"""Dagster jobs for Silver (partitioned by shard) and Gold stages."""
+"""Dagster jobs for Silver (partitioned) and Gold stages."""
 
 from dagster import AssetSelection, define_asset_job
 

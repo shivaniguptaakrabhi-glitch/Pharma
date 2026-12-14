@@ -28,8 +28,14 @@ class R2Resource(ConfigurableResource):
             return f"https://{self.account_id.strip()}.r2.cloudflarestorage.com"
         return None
 
+    def partition_json_key(self, partition_id: str) -> str:
+        return f"{self.prefix.rstrip('/')}/partitions/{partition_id}.json"
+
+    def legacy_shard_json_key(self, partition_id: str) -> str:
+        return f"{self.prefix.rstrip('/')}/shards/{partition_id}.json"
+
     def shard_json_key(self, shard_id: str) -> str:
-        return f"{self.prefix.rstrip('/')}/shards/{shard_id}.json"
+        return self.partition_json_key(shard_id)
 
     def image_prefix(self) -> str:
         return f"{self.prefix.rstrip('/')}/images"

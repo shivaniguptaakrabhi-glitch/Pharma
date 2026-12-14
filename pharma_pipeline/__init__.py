@@ -11,7 +11,7 @@ from pharma_pipeline.assets.gold import (
 from pharma_pipeline.assets.silver import silver_postgres_medicines
 from pharma_pipeline.jobs import gold_job, silver_job
 from pharma_pipeline.resources import PostgresResource, R2Resource
-from pharma_pipeline.sensors import r2_shards_sensor, silver_to_gold_sensor
+from pharma_pipeline.sensors import r2_partitions_sensor, silver_to_gold_sensor
 
 defs = Definitions(
     assets=[
@@ -29,7 +29,7 @@ defs = Definitions(
         gold_job,
     ],
     sensors=[
-        r2_shards_sensor,
+        r2_partitions_sensor,
         silver_to_gold_sensor,
     ],
 )

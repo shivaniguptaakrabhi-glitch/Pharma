@@ -1,4 +1,4 @@
-"""Dagster sensors: trigger Silver partitions from R2 shard ETag changes and Gold after Silver completes."""
+"""Dagster sensors: trigger Silver partitions from R2 partition ETag changes and Gold after Silver completes."""
 
 from __future__ import annotations
 
@@ -16,19 +16,21 @@ from dagster import (
     sensor,
 )
 
-from pharma_pipeline.assets.silver import SHARDS_PARTITIONS
+from pharma_pipeline.assets.silver import SILVER_PARTITIONS
 from pharma_pipeline.jobs import gold_job, silver_job
 from pharma_pipeline.resources import R2Resource
 
-_SHARD_FILE_RE = re.compile(r"^(part_\d{2})\.(?:json|jsonl)$")
+_PARTITION_FILE_RE = re.compile(r"^(part_\d{2})\.(?:json|jsonl)$")
 
 
 @sensor(job=silver_job, minimum_interval_seconds=60)
-def r2_shards_sensor(context: SensorEvaluationContext, r2: R2Resource):
-    """Watch <prefix>/shards/ in R2 for new/changed ETag objects and request matching Silver partitions."""
+def r2_partitions_sensor(context: SensorEvaluationContext, r2: R2Resource):
+    """Watch <prefix>/partitions/ (with fallback to legacy <prefix>/shards/) in R2 for new/changed ETag objects."""
     s3 = r2.get_client()
-    shards_prefix = f"{r2.prefix.rstrip('/')}/shards/"
-    valid_partitions = set(SHARDS_PARTITIONS.get_partition_keys())
+    base_prefix = r2.prefix.rstrip("/")
+    partitions_prefix = f"{base_prefix}/partitions/"
+    legacy_shards_prefix = f"{base_prefix}/shards/"
+    valid_partitions = set(SILVER_PARTITIONS.get_partition_keys())
 
     prev_etags: dict[str, str] = {}
     if context.cursor:
@@ -37,39 +39,46 @@ def r2_shards_sensor(context: SensorEvaluationContext, r2: R2Resource):
         except json.JSONDecodeError:
             prev_etags = {}
 
-    current_objects: dict[str, str] = {}
+    current_objects: dict[str, tuple[str, str, bool]] = {}
     paginator = s3.get_paginator("list_objects_v2")
-    for page in paginator.paginate(Bucket=r2.bucket_name, Prefix=shards_prefix):
-        for obj in page.get("Contents", []) or []:
-            key = obj.get("Key") or ""
-            fname = posixpath.basename(key)
-            m = _SHARD_FILE_RE.match(fname)
-            if not m:
-                continue
-            partition_key = m.group(1)
-            if partition_key not in valid_partitions:
-                continue
-            etag = str(obj.get("ETag") or "").strip('"')
-            if not etag:
-                etag = f"{obj.get('Size', 0)}:{obj.get('LastModified', '')}"
-            current_objects[partition_key] = etag
+    for prefix, is_legacy in ((partitions_prefix, False), (legacy_shards_prefix, True)):
+        for page in paginator.paginate(Bucket=r2.bucket_name, Prefix=prefix):
+            for obj in page.get("Contents", []) or []:
+                key = obj.get("Key") or ""
+                fname = posixpath.basename(key)
+                m = _PARTITION_FILE_RE.match(fname)
+                if not m:
+                    continue
+                partition_key = m.group(1)
+                if partition_key not in valid_partitions or partition_key in current_objects:
+                    continue
+                etag = str(obj.get("ETag") or "").strip('"')
+                if not etag:
+                    etag = f"{obj.get('Size', 0)}:{obj.get('LastModified', '')}"
+                current_objects[partition_key] = (etag, key, is_legacy)
 
     run_requests: list[RunRequest] = []
     updated_etags = dict(prev_etags)
     for partition_key in sorted(current_objects):
-        etag = current_objects[partition_key]
+        etag, key, is_legacy = current_objects[partition_key]
         if prev_etags.get(partition_key) != etag:
+            run_config = (
+                {"ops": {"silver_postgres_medicines": {"config": {"r2_json_key": key}}}}
+                if is_legacy
+                else None
+            )
             run_requests.append(
                 RunRequest(
                     run_key=f"{partition_key}:{etag}",
                     partition_key=partition_key,
+                    run_config=run_config,
                     tags={"dagster/concurrency_key": "silver_postgres"},
                 )
             )
             updated_etags[partition_key] = etag
 
     if not run_requests:
-        return SkipReason("No new or modified shard files found in R2.")
+        return SkipReason("No new or modified partition files found in R2.")
 
     context.update_cursor(json.dumps(updated_etags, sort_keys=True))
     return run_requests
@@ -89,7 +98,7 @@ def silver_to_gold_sensor(context: MultiAssetSensorEvaluationContext):
 
     if not context.all_partitions_materialized(asset_key):
         materialized = context.instance.get_materialized_partitions(asset_key)
-        missing = [p for p in SHARDS_PARTITIONS.get_partition_keys() if p not in materialized]
+        missing = [p for p in SILVER_PARTITIONS.get_partition_keys() if p not in materialized]
         return SkipReason(f"Waiting for remaining Silver partitions before triggering Gold: {missing}")
 
     max_storage_id = max(rec.storage_id for rec in records.values())
