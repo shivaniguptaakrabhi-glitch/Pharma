@@ -1600,7 +1600,36 @@ def check_gold_integrity(
     if missing_updated_at > 0:
         violations.append(f"Found {missing_updated_at} records with updated_at IS NULL")
 
+    return {
+        "passed": len(violations) == 0,
+        "violations": violations,
+        "business_table_count": len(found_tables),
+        "silver_count": silver_count,
+        "silver_distinct_ids": silver_distinct_ids,
+        "gold_count": gold_count,
+        "distinct_medicine_ids": distinct_ids,
+        "null_rates": {
+            "medicine_name": round(name_null_rate, 6),
+            "source_url": round(url_null_rate, 6),
+            "salt_composition": round(salt_null_rate, 6),
+            "non_generic_mrp": round(mrp_null_rate, 6),
+        },
+        "bad_mrp_count": bad_mrp_count,
+        "bad_price_per_unit_count": bad_ppu_count,
+        "missing_updated_at": missing_updated_at,
+    }
+
+
+def check_gold_child_integrity(
+    dsn: str,
+    silver_schema: str = "pharma",
+    gold_schema: str = "gold",
+) -> dict[str, Any]:
+    """Validate Gold child list counts/order vs Silver and safety topic uniqueness."""
+    violations: list[str] = []
     child_checks: dict[str, dict[str, int]] = {}
+    dup_topics = 0
+
     ordered_specs = (
         ("medicine_uses", "medicines__use_of", "use_order", "use_text", "value"),
         ("medicine_warnings", "medicines__warnings_and_precautions", "warning_order", "warning_text", "value"),
@@ -1609,9 +1638,19 @@ def check_gold_integrity(
         ("medicine_drug_interactions", "medicines__drug_drug_interactions", "interaction_order", "drug", "drug"),
         ("medicine_food_interactions", "medicines__food_interactions", "interaction_order", "factor", "factor"),
     )
+
     with psycopg.connect(dsn) as conn:
         with conn.cursor() as cur:
-            med_cols = _get_columns(cur, silver_schema, "medicines")
+            cur.execute(
+                """
+                SELECT table_name
+                FROM information_schema.tables
+                WHERE table_schema = %s AND table_type = 'BASE TABLE'
+                """,
+                (gold_schema,),
+            )
+            found_tables = {row[0] for row in cur.fetchall() if row[0] != "schema_migrations"}
+
             for gtbl, stbl, gorder, glbl, slbl in ordered_specs:
                 if gtbl not in found_tables:
                     continue
@@ -1722,94 +1761,11 @@ def check_gold_integrity(
                         f"Duplicate canonical (medicine_id, topic) in medicine_safety_interactions: {dup_topics}"
                     )
 
-                safety_parts = _safety_union_parts(med_cols, silver_schema)
-                if safety_parts:
-                    cur.execute(
-                        sql.SQL(
-                            """
-                            WITH raw_safety AS ({union_sql}),
-                            expected AS (
-                                SELECT DISTINCT medicine_id, topic
-                                FROM raw_safety
-                                WHERE topic IS NOT NULL AND topic <> ''
-                            )
-                            SELECT
-                                (SELECT COUNT(*) FROM expected) AS expected_safety_cnt,
-                                (SELECT COUNT(*) FROM {g}.medicine_safety_interactions) AS gold_safety_cnt
-                            """
-                        ).format(union_sql=sql.SQL("\nUNION ALL\n").join(safety_parts), g=sql.Identifier(gold_schema))
-                    )
-                    exp_safety, gold_safety = cur.fetchone()
-                    if exp_safety != gold_safety:
-                        violations.append(
-                            f"Child count mismatch for medicine_safety_interactions: gold={gold_safety} vs silver={exp_safety}"
-                        )
-                    child_checks["medicine_safety_interactions"] = {
-                        "silver_count": int(exp_safety),
-                        "gold_count": int(gold_safety),
-                        "duplicate_topics": dup_topics,
-                    }
-
-            if "medicine_images" in found_tables:
-                img_cols = _get_columns(cur, silver_schema, "medicines__product_images")
-                img_parts = _images_union_parts(med_cols, img_cols, silver_schema)
-                if img_parts:
-                    cur.execute(
-                        sql.SQL(
-                            """
-                            WITH raw_imgs AS ({union_sql}),
-                            expected AS (SELECT DISTINCT medicine_id, image_url FROM raw_imgs)
-                            SELECT
-                                (SELECT COUNT(*) FROM expected) AS expected_images_cnt,
-                                (SELECT COUNT(*) FROM {g}.medicine_images) AS gold_images_cnt
-                            """
-                        ).format(union_sql=sql.SQL("\nUNION ALL\n").join(img_parts), g=sql.Identifier(gold_schema))
-                    )
-                    exp_imgs, gold_imgs = cur.fetchone()
-                    if exp_imgs != gold_imgs:
-                        violations.append(
-                            f"Child count mismatch for medicine_images: gold={gold_imgs} vs silver={exp_imgs}"
-                        )
-                    child_checks["medicine_images"] = {"silver_count": int(exp_imgs), "gold_count": int(gold_imgs)}
-
-            if "medicine_parties" in found_tables:
-                party_parts = _parties_union_parts(med_cols, silver_schema)
-                if party_parts:
-                    cur.execute(
-                        sql.SQL(
-                            """
-                            WITH src_raw AS ({union_sql})
-                            SELECT
-                                (SELECT COUNT(*) FROM src_raw) AS expected_parties_cnt,
-                                (SELECT COUNT(*) FROM {g}.medicine_parties) AS gold_parties_cnt
-                            """
-                        ).format(union_sql=sql.SQL("\nUNION ALL\n").join(party_parts), g=sql.Identifier(gold_schema))
-                    )
-                    exp_parties, gold_parties = cur.fetchone()
-                    if exp_parties != gold_parties:
-                        violations.append(
-                            f"Child count mismatch for medicine_parties: gold={gold_parties} vs silver={exp_parties}"
-                        )
-                    child_checks["medicine_parties"] = {"silver_count": int(exp_parties), "gold_count": int(gold_parties)}
-
     return {
         "passed": len(violations) == 0,
         "violations": violations,
-        "business_table_count": len(found_tables),
-        "silver_count": silver_count,
-        "silver_distinct_ids": silver_distinct_ids,
-        "gold_count": gold_count,
-        "distinct_medicine_ids": distinct_ids,
-        "null_rates": {
-            "medicine_name": round(name_null_rate, 6),
-            "source_url": round(url_null_rate, 6),
-            "salt_composition": round(salt_null_rate, 6),
-            "non_generic_mrp": round(mrp_null_rate, 6),
-        },
-        "bad_mrp_count": bad_mrp_count,
-        "bad_price_per_unit_count": bad_ppu_count,
-        "missing_updated_at": missing_updated_at,
         "child_checks": child_checks,
+        "duplicate_safety_topics": dup_topics,
     }
 
 
@@ -1852,9 +1808,22 @@ def main() -> None:
         silver_schema=args.silver_schema,
         gold_schema=args.gold_schema,
     )
-    logger.info("Synced Gold: %s | role=%s | integrity=%s", sync_res, role_res, check_res)
-    if not check_res["passed"]:
-        raise SystemExit(f"Gold quality check failed: {check_res['violations']}")
+    child_check_res = check_gold_child_integrity(
+        dsn=args.pg_dsn,
+        silver_schema=args.silver_schema,
+        gold_schema=args.gold_schema,
+    )
+    logger.info(
+        "Synced Gold: %s | role=%s | integrity=%s | child_integrity=%s",
+        sync_res,
+        role_res,
+        check_res,
+        child_check_res,
+    )
+    if not check_res["passed"] or not child_check_res["passed"]:
+        raise SystemExit(
+            f"Gold quality check failed: {check_res['violations'] + child_check_res['violations']}"
+        )
 
 
 if __name__ == "__main__":

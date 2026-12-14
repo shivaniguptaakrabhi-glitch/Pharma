@@ -3,10 +3,16 @@
 import json
 from unittest.mock import patch
 
+import pytest
 from dagster import StaticPartitionsDefinition
 
 from pharma_pipeline import defs
-from pharma_pipeline.assets.gold import gold_child_tables, gold_medicines, gold_quality_check
+from pharma_pipeline.assets.gold import (
+    gold_child_quality_check,
+    gold_child_tables,
+    gold_medicines,
+    gold_quality_check,
+)
 from pharma_pipeline.assets.silver import SHARDS_PARTITIONS, silver_postgres_medicines
 
 
@@ -28,6 +34,7 @@ def test_dagster_defs_structure():
     # Blocking asset checks stop downstream execution on failure
     assert next(iter(silver_postgres_medicines.check_specs)).blocking is True
     assert next(iter(gold_quality_check.check_specs)).blocking is True
+    assert next(iter(gold_child_quality_check.check_specs)).blocking is True
 
     # Only 2 jobs, no schedules, 2 event-driven sensors (R2 shards -> silver, silver complete -> gold)
     silver_job = defs.resolve_job_def("silver_job")
@@ -434,3 +441,55 @@ def test_silver_job_partition_execution_with_moto_r2(monkeypatch, tmp_path):
             assert res.success is True
             evals = res.get_asset_check_evaluations()
             assert len(evals) == 1 and evals[0].passed is True
+
+
+def test_gold_job_succeeds_from_empty_gold_schema(monkeypatch, tmp_path):
+    import os
+    from pathlib import Path
+    import psycopg
+    from pharma_pipeline.resources import PostgresResource
+    from silver.dlt_loader import run_dlt_silver
+
+    live_dsn = os.getenv("TEST_DATABASE_URL") or os.getenv("DATABASE_URL")
+    if not live_dsn or "dummy" in live_dsn:
+        pytest.skip("Set TEST_DATABASE_URL or DATABASE_URL for live Postgres tests")
+
+    silver_schema = "test_silver_empty_gold_job"
+    gold_schema = "test_gold_empty_gold_job"
+    sample_records = json.loads(Path("output/1mg_data.json").read_text(encoding="utf-8"))[:5]
+    sample_json = tmp_path / "sample5.json"
+    sample_json.write_text(json.dumps(sample_records), encoding="utf-8")
+
+    with psycopg.connect(live_dsn) as conn:
+        conn.execute(f"DROP SCHEMA IF EXISTS {gold_schema} CASCADE; DROP SCHEMA IF EXISTS {silver_schema} CASCADE;")
+        conn.commit()
+
+    run_dlt_silver(
+        input_path=sample_json,
+        errors_path=tmp_path / "errs.jsonl",
+        dataset_name=silver_schema,
+        pg_dsn=live_dsn,
+        pipelines_dir=str(tmp_path / "dlt"),
+    )
+
+    try:
+        monkeypatch.setenv("DATABASE_URL", live_dsn)
+        gold_job = defs.resolve_job_def("gold_job")
+        res = gold_job.execute_in_process(
+            resources={
+                "postgres": PostgresResource(
+                    dsn=live_dsn,
+                    silver_schema=silver_schema,
+                    gold_schema=gold_schema,
+                    ensure_api_role=False,
+                )
+            }
+        )
+        assert res.success is True
+        evals = {e.check_name: e for e in res.get_asset_check_evaluations()}
+        assert evals["gold_quality_check"].passed is True
+        assert evals["gold_child_quality_check"].passed is True
+    finally:
+        with psycopg.connect(live_dsn) as conn:
+            conn.execute(f"DROP SCHEMA IF EXISTS {gold_schema} CASCADE; DROP SCHEMA IF EXISTS {silver_schema} CASCADE;")
+            conn.commit()

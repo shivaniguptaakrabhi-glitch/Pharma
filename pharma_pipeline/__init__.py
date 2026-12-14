@@ -3,6 +3,7 @@
 from dagster import Definitions
 
 from pharma_pipeline.assets.gold import (
+    gold_child_quality_check,
     gold_child_tables,
     gold_medicines,
     gold_quality_check,
@@ -18,7 +19,7 @@ defs = Definitions(
         gold_medicines,
         gold_child_tables,
     ],
-    asset_checks=[gold_quality_check],
+    asset_checks=[gold_quality_check, gold_child_quality_check],
     resources={
         "r2": R2Resource(),
         "postgres": PostgresResource(),

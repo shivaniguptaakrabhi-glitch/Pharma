@@ -17,6 +17,7 @@ from dagster import (
 )
 
 from gold.build_tables import (
+    check_gold_child_integrity,
     check_gold_integrity,
     ensure_api_readonly_role,
     sync_gold_child_tables,
@@ -132,6 +133,24 @@ def gold_quality_check(postgres: PostgresResource) -> AssetCheckResult:
             "bad_price_per_unit_count": report["bad_price_per_unit_count"],
             "missing_updated_at": report["missing_updated_at"],
             "null_rates": MetadataValue.json(report["null_rates"]),
+            "violations": MetadataValue.json(report["violations"]),
+        },
+    )
+
+
+@asset_check(asset=gold_child_tables, blocking=True)
+def gold_child_quality_check(postgres: PostgresResource) -> AssetCheckResult:
+    """Verify Gold list-table counts/order against Silver and safety topic uniqueness."""
+    report = check_gold_child_integrity(
+        dsn=postgres.dsn,
+        silver_schema=postgres.silver_schema,
+        gold_schema=postgres.gold_schema,
+    )
+    return AssetCheckResult(
+        passed=report["passed"],
+        metadata={
+            "duplicate_safety_topics": report["duplicate_safety_topics"],
+            "child_checks": MetadataValue.json(report["child_checks"]),
             "violations": MetadataValue.json(report["violations"]),
         },
     )

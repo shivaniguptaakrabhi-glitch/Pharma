@@ -12,6 +12,7 @@ import pytest
 
 from gold.build_tables import (
     GOLD_BUSINESS_TABLES,
+    check_gold_child_integrity,
     check_gold_integrity,
     ensure_api_readonly_role,
     sync_all_gold_tables,
@@ -250,9 +251,12 @@ def test_check_gold_integrity_validates_10_tables_nulls_uuid_and_prices():
     ok_state = _make_state(silver_rows=100, integrity_row=(100, 100, 0, 0, 0, 2, 90, 2, 0, 0, 0))
     with patch("gold.build_tables.psycopg.connect", side_effect=lambda dsn: _FakeConnection(ok_state)):
         res = check_gold_integrity("postgresql://unused")
+        child_res = check_gold_child_integrity("postgresql://unused")
     assert res["passed"] is True
     assert res["business_table_count"] == 10
     assert res["violations"] == []
+    assert child_res["passed"] is True
+    assert child_res["violations"] == []
 
     # Missing/extra tables + null uuid + row mismatch + bad prices
     bad_state = _make_state(
@@ -613,8 +617,13 @@ def test_check_gold_integrity_fails_on_old_bug_data_and_passes_clean(tmp_path):
             pg_dsn=dsn,
             pipelines_dir=str(tmp_path / "dlt"),
         )
+        # Before child sync, parent check_gold_integrity passes (unblocking gold_child_tables)
+        sync_gold_medicines(dsn, silver_schema=silver_schema, gold_schema=gold_schema)
+        assert check_gold_integrity(dsn, silver_schema=silver_schema, gold_schema=gold_schema)["passed"] is True
+
         sync_all_gold_tables(dsn, silver_schema=silver_schema, gold_schema=gold_schema)
         assert check_gold_integrity(dsn, silver_schema=silver_schema, gold_schema=gold_schema)["passed"] is True
+        assert check_gold_child_integrity(dsn, silver_schema=silver_schema, gold_schema=gold_schema)["passed"] is True
 
         # Inject Bug 1 (scrambled order), missing child row, and Bug 4 (duplicate topic)
         with psycopg.connect(dsn) as conn:
@@ -634,7 +643,7 @@ def test_check_gold_integrity_fails_on_old_bug_data_and_passes_clean(tmp_path):
                 )
             conn.commit()
 
-        dup_chk = check_gold_integrity(dsn, silver_schema=silver_schema, gold_schema=gold_schema)
+        dup_chk = check_gold_child_integrity(dsn, silver_schema=silver_schema, gold_schema=gold_schema)
         assert dup_chk["passed"] is False, f"Expected failure on duplicate safety topic, got: {dup_chk}"
 
         # Clean resync, then inject scrambled order in medicine_warnings (swap warning_order 0 and 1)
@@ -666,7 +675,7 @@ def test_check_gold_integrity_fails_on_old_bug_data_and_passes_clean(tmp_path):
                     """
                 )
             conn.commit()
-        order_chk = check_gold_integrity(dsn, silver_schema=silver_schema, gold_schema=gold_schema)
+        order_chk = check_gold_child_integrity(dsn, silver_schema=silver_schema, gold_schema=gold_schema)
         assert order_chk["passed"] is False, f"Expected failure on scrambled child order, got: {order_chk}"
 
         # Clean resync, then delete one child row -> count mismatch
@@ -677,7 +686,7 @@ def test_check_gold_integrity_fails_on_old_bug_data_and_passes_clean(tmp_path):
                     f"DELETE FROM {gold_schema}.medicine_uses WHERE use_id = (SELECT use_id FROM {gold_schema}.medicine_uses LIMIT 1)"
                 )
             conn.commit()
-        count_chk = check_gold_integrity(dsn, silver_schema=silver_schema, gold_schema=gold_schema)
+        count_chk = check_gold_child_integrity(dsn, silver_schema=silver_schema, gold_schema=gold_schema)
         assert count_chk["passed"] is False, f"Expected failure on child count mismatch, got: {count_chk}"
     finally:
         with psycopg.connect(dsn) as conn:
