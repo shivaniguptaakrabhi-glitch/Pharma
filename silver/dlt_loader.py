@@ -3,22 +3,26 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import os
 import uuid
+from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
 import dlt
 import psycopg
+from botocore.exceptions import ClientError
 from dotenv import load_dotenv
 from psycopg import sql
 from pydantic import ValidationError
 
 from bronze.r2_upload import get_s3_client, list_existing_keys
 from silver.normalize import (
+    JSONStreamError,
     build_image_storage_url,
     compute_content_hash,
     iter_local_records,
@@ -32,8 +36,21 @@ logger = logging.getLogger(__name__)
 SILVER_SCHEMA_CONTRACT = {
     "tables": "evolve",
     "columns": "evolve",
-    "data_type": "evolve",
+    "data_type": "freeze",
 }
+
+
+class SilverLockError(RuntimeError):
+    """Raised when another Silver loader holds the advisory writer lock."""
+
+
+class SilverQualityGateError(RuntimeError):
+    """Raised when input has no records or validation error rate exceeds max_error_rate."""
+
+
+class SilverReconciliationError(RuntimeError):
+    """Raised when Postgres/dlt row counts do not match submitted counts."""
+
 
 EXPLICIT_COLUMNS: dict[str, dict[str, Any]] = {
     "medicine_id": {"data_type": "text"},
@@ -57,6 +74,8 @@ EXPLICIT_COLUMNS: dict[str, dict[str, Any]] = {
     "mechanism_of_action": {"data_type": "text"},
     "how_to_use": {"data_type": "text"},
     "if_miss": {"data_type": "text"},
+    "overdose_information": {"data_type": "text"},
+    "country_of_origin": {"data_type": "text"},
     "fact_box": {"data_type": "json"},
     "safety_advise": {"data_type": "json"},
     "alcohol_interaction": {"data_type": "json"},
@@ -153,6 +172,87 @@ def configure_dlt_postgres_env(pg_dsn: str | None = None) -> str | None:
     if dsn:
         os.environ["DESTINATION__POSTGRES__CREDENTIALS"] = dsn
     return dsn
+
+
+class _SilverDb:
+    """Manages session advisory locking and quarantine cleanup for a Silver Postgres schema."""
+
+    def __init__(self, dsn: str, dataset_name: str) -> None:
+        self.dsn = dsn
+        self.dataset_name = dataset_name
+        digest = hashlib.blake2b(f"tata_1mg_silver:{dataset_name}".encode("utf-8"), digest_size=8).digest()
+        self._lock_key = int.from_bytes(digest, "big", signed=True)
+        self._conn: psycopg.Connection | None = None
+        self._locked = False
+
+    def __enter__(self) -> "_SilverDb":
+        self._ensure_conn()
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close()
+
+    def _ensure_conn(self) -> psycopg.Connection:
+        if self._conn is None or self._conn.closed:
+            self._conn = psycopg.connect(self.dsn, autocommit=True)
+        return self._conn
+
+    def acquire_writer_lock(self) -> None:
+        conn = self._ensure_conn()
+        with conn.cursor() as cur:
+            cur.execute("SELECT pg_try_advisory_lock(%s::bigint)", (self._lock_key,))
+            acquired = bool(cur.fetchone()[0])
+        if not acquired:
+            raise SilverLockError(
+                f"Another Silver loader already holds the advisory writer lock for schema '{self.dataset_name}'."
+            )
+        self._locked = True
+
+    def release_writer_lock(self) -> None:
+        if self._locked and self._conn is not None and not self._conn.closed:
+            try:
+                with self._conn.cursor() as cur:
+                    cur.execute("SELECT pg_advisory_unlock(%s::bigint)", (self._lock_key,))
+            finally:
+                self._locked = False
+
+    def prune_stale_quarantine(
+        self,
+        *,
+        source_key: str | None,
+        current_quarantine_ids: list[str],
+    ) -> int:
+        """Delete stale quarantine rows for source_key not present in current_quarantine_ids."""
+        if not source_key:
+            return 0
+        if not _table_has_column(self.dsn, self.dataset_name, "quarantine_medicines", "source_key"):
+            return 0
+        conn = self._ensure_conn()
+        with conn.cursor() as cur:
+            if current_quarantine_ids:
+                cur.execute(
+                    sql.SQL(
+                        "DELETE FROM {}.quarantine_medicines "
+                        "WHERE source_key = %s AND NOT (quarantine_id = ANY(%s))"
+                    ).format(sql.Identifier(self.dataset_name)),
+                    (source_key, current_quarantine_ids),
+                )
+            else:
+                cur.execute(
+                    sql.SQL("DELETE FROM {}.quarantine_medicines WHERE source_key = %s").format(
+                        sql.Identifier(self.dataset_name)
+                    ),
+                    (source_key,),
+                )
+            return int(cur.rowcount or 0)
+
+    def close(self) -> None:
+        try:
+            self.release_writer_lock()
+        finally:
+            if self._conn is not None and not self._conn.closed:
+                self._conn.close()
+            self._conn = None
 
 
 def _table_has_column(dsn: str, dataset_name: str, table_name: str, column_name: str) -> bool:
@@ -260,6 +360,44 @@ def _get_postgres_merge_counts(
     }
 
 
+def _find_unwrapped_cause(exc: BaseException) -> BaseException | None:
+    """Walk chained/wrapped dlt exceptions to recover root Silver/stream/S3 errors."""
+    queue: deque[BaseException] = deque([exc])
+    seen: set[int] = set()
+    while queue:
+        cur = queue.popleft()
+        if id(cur) in seen:
+            continue
+        seen.add(id(cur))
+        if isinstance(cur, (SilverQualityGateError, JSONStreamError, ClientError)):
+            return cur
+        for attr in ("exception", "__cause__", "__context__"):
+            nxt = getattr(cur, attr, None)
+            if isinstance(nxt, BaseException) and id(nxt) not in seen:
+                queue.append(nxt)
+    return None
+
+
+def _abort_pending_packages(pipeline: Any) -> None:
+    """Safely abort pending dlt packages (using abort_packages when supported)."""
+    abort_fn = getattr(pipeline, "abort_packages", None)
+    if callable(abort_fn):
+        abort_fn()
+        return
+    drop_fn = getattr(pipeline, "drop_pending_packages", None)
+    if callable(drop_fn):
+        drop_fn()
+
+
+def _has_pending_packages(pipeline: Any) -> bool:
+    """Check whether pipeline has pending extracted/normalized packages without tripping mocks."""
+    list_ext = getattr(pipeline, "list_extracted_load_packages", None)
+    list_norm = getattr(pipeline, "list_normalized_load_packages", None)
+    ext_pkgs = list(list_ext()) if callable(list_ext) else []
+    norm_pkgs = list(list_norm()) if callable(list_norm) else []
+    return bool(ext_pkgs or norm_pkgs)
+
+
 def make_silver_resources(
     stream: Iterator[dict[str, Any]],
     *,
@@ -272,10 +410,47 @@ def make_silver_resources(
     hash_chunk_size: int = 2000,
     source_key: str | None = None,
     public_base_url: str | None = None,
+    max_error_rate: float | None = 0.05,
+    quarantine_ids_out: list[str] | None = None,
 ) -> tuple[Any, Any]:
     """Build bounded-memory medicines + quarantine_medicines dlt resources."""
     if hash_chunk_size < 1:
         raise ValueError("hash_chunk_size must be >= 1")
+
+    def _record_quarantine(
+        raw: dict[str, Any],
+        record_idx: int,
+        errors: list[dict[str, Any]],
+        err_f: Any,
+    ) -> None:
+        stats["errors"] += 1
+        stats["quarantined"] += 1
+        raw_digest = json.dumps(
+            {
+                "medicine_id": raw.get("medicine_id"),
+                "source_url": raw.get("source_url"),
+                "source_key": source_key,
+                "record_index": record_idx,
+                "raw_payload": raw,
+            },
+            sort_keys=True,
+            ensure_ascii=False,
+            default=str,
+        )
+        q_id = str(uuid.uuid5(uuid.NAMESPACE_URL, raw_digest))
+        if quarantine_ids_out is not None:
+            quarantine_ids_out.append(q_id)
+        q_row = {
+            "quarantine_id": q_id,
+            "medicine_id": str(raw.get("medicine_id")) if raw.get("medicine_id") is not None else None,
+            "source_url": str(raw.get("source_url")) if raw.get("source_url") is not None else None,
+            "source_key": source_key,
+            "record_index": record_idx,
+            "raw_payload": raw,
+            "validation_errors": errors,
+            "failed_at": datetime.now(timezone.utc).isoformat(),
+        }
+        err_f.write(json.dumps(q_row, ensure_ascii=False, default=str) + "\n")
 
     def _flush_chunk(chunk_map: dict[str, dict[str, Any]]) -> Iterator[dict[str, Any]]:
         if not chunk_map:
@@ -317,6 +492,7 @@ def make_silver_resources(
     )
     def tata_1mg_medicines() -> Iterator[dict[str, Any]]:
         chunk_map: dict[str, dict[str, Any]] = {}
+        seen_hashes: dict[str, str] = {}
         with errors_path.open("w", encoding="utf-8") as err_f:
             for record_idx, raw in enumerate(stream):
                 try:
@@ -327,34 +503,33 @@ def make_silver_resources(
                         public_base_url=public_base_url,
                     )
                 except ValidationError as exc:
-                    stats["errors"] += 1
-                    stats["quarantined"] += 1
-                    raw_digest = json.dumps(
-                        {
-                            "medicine_id": raw.get("medicine_id"),
-                            "source_url": raw.get("source_url"),
-                            "source_key": source_key,
-                            "record_index": record_idx,
-                            "raw_payload": raw,
-                        },
-                        sort_keys=True,
-                        ensure_ascii=False,
-                        default=str,
-                    )
-                    q_id = str(uuid.uuid5(uuid.NAMESPACE_URL, raw_digest))
-                    q_row = {
-                        "quarantine_id": q_id,
-                        "medicine_id": str(raw.get("medicine_id")) if raw.get("medicine_id") is not None else None,
-                        "source_url": str(raw.get("source_url")) if raw.get("source_url") is not None else None,
-                        "source_key": source_key,
-                        "record_index": record_idx,
-                        "raw_payload": raw,
-                        "validation_errors": exc.errors(),
-                        "failed_at": datetime.now(timezone.utc).isoformat(),
-                    }
-                    err_f.write(json.dumps(q_row, ensure_ascii=False, default=str) + "\n")
+                    _record_quarantine(raw, record_idx, exc.errors(), err_f)
                     continue
 
+                med_id = norm["medicine_id"]
+                chash = str(norm.get("content_hash") or "")
+                prev_hash = seen_hashes.get(med_id)
+                if prev_hash is not None:
+                    if prev_hash == chash:
+                        stats["duplicates"] += 1
+                        continue
+                    stats["conflicting_duplicates"] += 1
+                    _record_quarantine(
+                        raw,
+                        record_idx,
+                        [
+                            {
+                                "type": "duplicate_medicine_id",
+                                "loc": ("medicine_id",),
+                                "msg": f"Conflicting duplicate medicine_id {med_id!r} (first-wins)",
+                                "input": med_id,
+                            }
+                        ],
+                        err_f,
+                    )
+                    continue
+
+                seen_hashes[med_id] = chash
                 stats["normalized"] += 1
                 if norm.get("product_image_url"):
                     stats["with_image"] += 1
@@ -363,10 +538,22 @@ def make_silver_resources(
                 if norm.get("mrp") is not None:
                     stats["with_mrp"] += 1
 
-                chunk_map[norm["medicine_id"]] = norm
+                chunk_map[med_id] = norm
                 if len(chunk_map) >= hash_chunk_size:
                     yield from _flush_chunk(chunk_map)
                     chunk_map.clear()
+
+        total_seen = stats["normalized"] + stats["duplicates"] + stats["errors"]
+        if total_seen == 0:
+            raise SilverQualityGateError(f"Source '{source_key or '<stream>'}' contained no records.")
+        if max_error_rate is not None:
+            denom = stats["normalized"] + stats["errors"]
+            err_rate = (stats["errors"] / denom) if denom > 0 else 1.0
+            if err_rate > max_error_rate:
+                raise SilverQualityGateError(
+                    f"Silver quality gate tripped: {stats['errors']}/{denom} invalid records "
+                    f"({err_rate:.1%} > {max_error_rate:.1%})."
+                )
 
         if chunk_map:
             yield from _flush_chunk(chunk_map)
@@ -404,30 +591,42 @@ def run_dlt_silver(
     destination: Any = "postgres",
     pipelines_dir: str | None = None,
     public_base_url: str | None = None,
+    max_error_rate: float | None = 0.05,
+    loader_file_format: str | None = None,
+    s3_client: Any = None,
 ) -> dict[str, Any]:
     """Stream normalized records through dlt with chunked content-hash dedup and quarantine."""
     dsn = configure_dlt_postgres_env(pg_dsn) if destination == "postgres" else pg_dsn
     errors_path.parent.mkdir(parents=True, exist_ok=True)
 
-    before_count = _get_postgres_row_count(dsn, dataset_name) if (dsn and destination == "postgres") else None
-
+    source_etag: str | None = None
     verified_image_keys: set[str] | None = None
-    if s3_bucket and s3_image_prefix:
-        verified_image_keys = list_existing_keys(get_s3_client(), s3_bucket, s3_image_prefix)
-
-    source_key = f"s3://{s3_bucket}/{s3_key}" if (s3_bucket and s3_key) else (str(input_path) if input_path else None)
     if s3_bucket and s3_key:
-        stream = iter_s3_records(s3_bucket, s3_key, fmt=input_fmt)
+        client = s3_client if s3_client is not None else get_s3_client()
+        head = client.head_object(Bucket=s3_bucket, Key=s3_key)
+        raw_etag = str(head.get("ETag") or "").strip('"')
+        source_etag = raw_etag or None
+        if s3_image_prefix:
+            verified_image_keys = list_existing_keys(client, s3_bucket, s3_image_prefix)
+        source_key: str | None = f"s3://{s3_bucket}/{s3_key}"
+        stream = iter_s3_records(s3_bucket, s3_key, fmt=input_fmt, s3_client=client)
     elif input_path and input_path.exists():
+        if s3_bucket and s3_image_prefix:
+            client = s3_client if s3_client is not None else get_s3_client()
+            verified_image_keys = list_existing_keys(client, s3_bucket, s3_image_prefix)
+        source_key = str(input_path)
         stream = iter_local_records(input_path, fmt=input_fmt)
     else:
         raise FileNotFoundError("Provide an existing --input file or --s3-bucket + --s3-key.")
 
     stats: dict[str, Any] = {
         "normalized": 0,
+        "duplicates": 0,
+        "conflicting_duplicates": 0,
         "unchanged": 0,
         "submitted": 0,
         "quarantined": 0,
+        "quarantine_pruned": 0,
         "dlt_normalized_rows": 0,
         "dlt_quarantine_rows": 0,
         "inserted": None,
@@ -440,58 +639,111 @@ def run_dlt_silver(
         "with_verified_image": 0,
         "with_mrp": 0,
         "dataset": dataset_name,
+        "source_key": source_key,
+        "source_etag": source_etag,
     }
 
-    pipeline_kwargs: dict[str, Any] = {
-        "pipeline_name": "tata_1mg_silver",
-        "destination": destination,
-        "dataset_name": dataset_name,
-    }
-    if pipelines_dir:
-        pipeline_kwargs["pipelines_dir"] = pipelines_dir
+    db: _SilverDb | None = None
+    if dsn and destination == "postgres":
+        db = _SilverDb(dsn, dataset_name)
+    try:
+        if db is not None:
+            db.acquire_writer_lock()
+            before_count: int | None = _get_postgres_row_count(dsn, dataset_name)
+        else:
+            before_count = None
 
-    # Extract medicines completely to EOF before quarantine_medicines reads errors_path
-    os.environ["EXTRACT__NEXT_ITEM_MODE"] = "fifo"
+        pipeline_kwargs: dict[str, Any] = {
+            "pipeline_name": "tata_1mg_silver",
+            "destination": destination,
+            "dataset_name": dataset_name,
+        }
+        if pipelines_dir:
+            pipeline_kwargs["pipelines_dir"] = pipelines_dir
 
-    pipeline = dlt.pipeline(**pipeline_kwargs)
-    pipeline.drop_pending_packages()
-    meds_res, quarantine_res = make_silver_resources(
-        stream,
-        errors_path=errors_path,
-        stats=stats,
-        s3_image_prefix=s3_image_prefix,
-        verified_image_keys=verified_image_keys,
-        dsn=dsn if destination == "postgres" else None,
-        dataset_name=dataset_name,
-        hash_chunk_size=hash_chunk_size,
-        source_key=source_key,
-        public_base_url=public_base_url,
-    )
-    load_info = pipeline.run([meds_res, quarantine_res])
-    load_info.raise_on_failed_jobs()
+        # Extract medicines completely to EOF before quarantine_medicines reads errors_path
+        os.environ["EXTRACT__NEXT_ITEM_MODE"] = "fifo"
 
-    loads_ids = list(getattr(load_info, "loads_ids", []) or [])
-    stats["loads_ids"] = loads_ids
+        pipeline = dlt.pipeline(**pipeline_kwargs)
+        if _has_pending_packages(pipeline):
+            logger.warning("Aborting pending dlt packages from a previous failed run before loading %s", source_key)
+            _abort_pending_packages(pipeline)
 
-    last_trace = getattr(pipeline, "last_trace", None)
-    norm_info = getattr(last_trace, "last_normalize_info", None)
-    row_counts = getattr(norm_info, "row_counts", None)
-    if isinstance(row_counts, dict):
-        stats["dlt_normalized_rows"] = int(row_counts.get("medicines", 0))
-        stats["dlt_quarantine_rows"] = int(row_counts.get("quarantine_medicines", 0))
-
-    if dsn and destination == "postgres" and before_count is not None:
-        stats.update(_get_postgres_merge_counts(dsn, dataset_name, loads_ids, before_count))
-
-    if stats.get("quarantined", 0) > 0 or stats.get("errors", 0) > 0:
-        logger.warning(
-            "Quarantined %d failed records in schema '%s' (validation errors=%d)",
-            stats.get("quarantined", 0),
-            dataset_name,
-            stats.get("errors", 0),
+        current_quarantine_ids: list[str] = []
+        meds_res, quarantine_res = make_silver_resources(
+            stream,
+            errors_path=errors_path,
+            stats=stats,
+            s3_image_prefix=s3_image_prefix,
+            verified_image_keys=verified_image_keys,
+            dsn=dsn if destination == "postgres" else None,
+            dataset_name=dataset_name,
+            hash_chunk_size=hash_chunk_size,
+            source_key=source_key,
+            public_base_url=public_base_url,
+            max_error_rate=max_error_rate,
+            quarantine_ids_out=current_quarantine_ids,
         )
-    logger.info("dlt load complete -> schema '%s': %s", dataset_name, stats)
-    return stats
+
+        run_kwargs: dict[str, Any] = {}
+        if loader_file_format is not None:
+            run_kwargs["loader_file_format"] = loader_file_format
+
+        try:
+            load_info = pipeline.run([meds_res, quarantine_res], **run_kwargs)
+        except Exception as exc:
+            root = _find_unwrapped_cause(exc)
+            if root is not None:
+                _abort_pending_packages(pipeline)
+                raise root from exc
+            raise
+
+        load_info.raise_on_failed_jobs()
+
+        loads_ids = list(getattr(load_info, "loads_ids", []) or [])
+        stats["loads_ids"] = loads_ids
+
+        last_trace = getattr(pipeline, "last_trace", None)
+        norm_info = getattr(last_trace, "last_normalize_info", None)
+        row_counts = getattr(norm_info, "row_counts", None)
+        if isinstance(row_counts, dict):
+            stats["dlt_normalized_rows"] = int(row_counts.get("medicines", 0))
+            stats["dlt_quarantine_rows"] = int(row_counts.get("quarantine_medicines", 0))
+
+        # Reconcile non-CSV normalize counts (CSV row_counts count newlines in multiline strings)
+        if loader_file_format != "csv" and (
+            stats["dlt_normalized_rows"] != stats["submitted"]
+            or stats["dlt_quarantine_rows"] != stats["quarantined"]
+        ):
+            raise SilverReconciliationError(
+                f"dlt normalized medicines={stats['dlt_normalized_rows']} quarantine={stats['dlt_quarantine_rows']}, "
+                f"but submitted medicines={stats['submitted']} quarantine={stats['quarantined']}."
+            )
+
+        if db is not None and dsn is not None and before_count is not None:
+            stats.update(_get_postgres_merge_counts(dsn, dataset_name, loads_ids, before_count))
+            if stats["postgres_rows_written"] is not None and stats["postgres_rows_written"] != stats["submitted"]:
+                raise SilverReconciliationError(
+                    f"Postgres wrote {stats['postgres_rows_written']} rows to {dataset_name}.medicines, "
+                    f"expected {stats['submitted']}."
+                )
+            stats["quarantine_pruned"] = db.prune_stale_quarantine(
+                source_key=source_key,
+                current_quarantine_ids=current_quarantine_ids,
+            )
+
+        if stats.get("quarantined", 0) > 0 or stats.get("errors", 0) > 0:
+            logger.warning(
+                "Quarantined %d failed records in schema '%s' (validation errors=%d)",
+                stats.get("quarantined", 0),
+                dataset_name,
+                stats.get("errors", 0),
+            )
+        logger.info("dlt load complete -> schema '%s': %s", dataset_name, stats)
+        return stats
+    finally:
+        if db is not None:
+            db.close()
 
 
 def main() -> None:
@@ -507,6 +759,9 @@ def main() -> None:
     parser.add_argument("--dataset", default="pharma", help="Target PostgreSQL schema name.")
     parser.add_argument("--pg-dsn", default=None, help="Optional PostgreSQL connection URI (pharma_db).")
     parser.add_argument("--hash-chunk-size", type=int, default=2000, help="Bounded chunk size for content_hash DB lookup.")
+    parser.add_argument("--max-error-rate", type=float, default=0.05, help="Fail before loading if error rate exceeds this threshold.")
+    parser.add_argument("--no-quality-gate", action="store_true", help="Disable the pre-load quality error-rate gate.")
+    parser.add_argument("--loader-file-format", choices=("insert_values", "csv"), default=None)
     args = parser.parse_args()
 
     run_dlt_silver(
@@ -519,6 +774,8 @@ def main() -> None:
         pg_dsn=args.pg_dsn,
         input_fmt=args.input_format,
         hash_chunk_size=args.hash_chunk_size,
+        max_error_rate=None if args.no_quality_gate else args.max_error_rate,
+        loader_file_format=args.loader_file_format,
     )
 
 

@@ -882,9 +882,10 @@ def iter_s3_records(
     key: str,
     chunk_size: int = 1024 * 1024,
     fmt: str = "auto",
+    s3_client: Any = None,
 ) -> Iterator[dict[str, Any]]:
     """Stream raw JSON records directly from R2/S3 object storage in constant memory."""
-    s3 = get_s3_client()
+    s3 = s3_client if s3_client is not None else get_s3_client()
     obj = s3.get_object(Bucket=bucket, Key=key)
     body = obj["Body"]
     try:

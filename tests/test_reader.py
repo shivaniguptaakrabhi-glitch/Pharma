@@ -383,6 +383,7 @@ def test_run_dlt_silver_chunked_dedup_changed_unchanged_and_quarantine(tmp_path)
 
     with (
         patch("silver.dlt_loader.dlt.pipeline", return_value=fake_pipeline),
+        patch("silver.dlt_loader._SilverDb"),
         patch("silver.dlt_loader._get_postgres_row_count", return_value=2),
         patch("silver.dlt_loader.fetch_chunk_hashes", side_effect=_fake_fetch_chunk_hashes),
         patch("silver.dlt_loader.fetch_chunk_image_state", return_value={}),
@@ -401,6 +402,7 @@ def test_run_dlt_silver_chunked_dedup_changed_unchanged_and_quarantine(tmp_path)
             errors_path=err_file,
             pg_dsn="postgresql://mocked",
             hash_chunk_size=2,
+            max_error_rate=None,
         )
 
     assert fake_pipeline.run.call_count == 1
@@ -423,6 +425,7 @@ def test_run_dlt_silver_chunked_dedup_changed_unchanged_and_quarantine(tmp_path)
     submitted_quarantine.clear()
     with (
         patch("silver.dlt_loader.dlt.pipeline", return_value=fake_pipeline),
+        patch("silver.dlt_loader._SilverDb"),
         patch("silver.dlt_loader._get_postgres_row_count", return_value=2),
         patch("silver.dlt_loader.fetch_chunk_hashes", side_effect=_fake_fetch_chunk_hashes),
         patch("silver.dlt_loader.fetch_chunk_image_state", return_value={}),
@@ -441,6 +444,7 @@ def test_run_dlt_silver_chunked_dedup_changed_unchanged_and_quarantine(tmp_path)
             errors_path=err_file,
             pg_dsn="postgresql://mocked",
             hash_chunk_size=2,
+            max_error_rate=None,
         )
     assert submitted_quarantine[0]["quarantine_id"] == first_qid
 
@@ -542,6 +546,7 @@ def test_dlt_schema_evolution_types_child_tables_quarantine_and_interrupted_reru
         dataset_name="pharma",
         destination=dest,
         pipelines_dir=dlt_dir,
+        max_error_rate=None,
     )
     assert stats1["submitted"] == 1
     assert stats1["quarantined"] == 1
@@ -692,6 +697,7 @@ def test_run_dlt_silver_preserves_all_quarantined_rows_across_multiple_hash_chun
         hash_chunk_size=10,
         destination=dlt.destinations.filesystem(bucket_url=out_bucket),
         pipelines_dir=str(tmp_path / "dlt"),
+        max_error_rate=None,
     )
     assert stats["normalized"] == 90
     assert stats["quarantined"] == 10
@@ -733,6 +739,7 @@ def test_run_dlt_silver_preserves_all_quarantined_rows_across_multiple_hash_chun
                 pg_dsn=pg_dsn,
                 hash_chunk_size=10,
                 pipelines_dir=str(tmp_path / "dlt_pg"),
+                max_error_rate=None,
             )
             assert pg_stats["quarantined"] == 10
             with psycopg.connect(pg_dsn) as conn:
