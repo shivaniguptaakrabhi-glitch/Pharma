@@ -920,3 +920,30 @@ def test_shared_error_log_appends_without_overwriting_and_isolates_quarantine_st
     assert len(logged) == 2
     assert {row["source_key"] for row in logged} == {str(part1), str(part2)}
 
+
+def test_cli_skips_placeholder_r2_and_honors_no_verify_images(monkeypatch, tmp_path):
+    import sys
+
+    import silver.dlt_loader as loader_mod
+
+    captured: list[dict] = []
+
+    def _fake_run(**kwargs):
+        captured.append(kwargs)
+        return {}
+
+    monkeypatch.setattr(loader_mod, "run_dlt_silver", _fake_run)
+    monkeypatch.setenv("R2_BUCKET_NAME", "your_r2_bucket_name")
+    monkeypatch.setenv("R2_ENDPOINT_URL", "https://your_cloudflare_account_id.r2.cloudflarestorage.com")
+    monkeypatch.setattr(sys, "argv", ["silver.dlt_loader", "--input", str(tmp_path / "data.json")])
+    loader_mod.main()
+    assert captured[-1]["s3_bucket"] is None
+    assert captured[-1]["s3_image_prefix"] is None
+
+    monkeypatch.setenv("R2_BUCKET_NAME", "real-bucket")
+    monkeypatch.setenv("R2_ENDPOINT_URL", "https://realaccount.r2.cloudflarestorage.com")
+    monkeypatch.setattr(sys, "argv", ["silver.dlt_loader", "--input", str(tmp_path / "data.json"), "--no-verify-images"])
+    loader_mod.main()
+    assert captured[-1]["s3_image_prefix"] is None
+
+

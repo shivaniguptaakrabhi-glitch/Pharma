@@ -326,6 +326,7 @@ def main() -> None:
     parser.add_argument("--input", type=Path, default=Path("output/1mg_data.json"))
     parser.add_argument("--input-format", choices=("auto", "json", "jsonl"), default="auto")
     parser.add_argument("--s3-image-prefix", default="tata-1mg/images")
+    parser.add_argument("--no-verify-images", action="store_true", help="Skip R2 image key lookup when loading from --input.")
     parser.add_argument("--errors", type=Path, default=None, help="Append-only error log path (defaults per source).")
     parser.add_argument("--pipelines-dir", default=None, help="dlt working directory (defaults per source).")
     parser.add_argument("--dataset", default="pharma", help="Target PostgreSQL schema name.")
@@ -356,11 +357,21 @@ def main() -> None:
         )
         return
 
+    s3_bucket = args.s3_bucket
+    s3_image_prefix = None if args.no_verify_images else args.s3_image_prefix
+    if not args.s3_key and s3_bucket and (
+        "your_r2_" in s3_bucket
+        or "your_cloudflare_account_id" in (os.getenv("R2_ENDPOINT_URL") or os.getenv("R2_ACCOUNT_ID") or "")
+    ):
+        logger.info("Skipping R2 image verification for local --input run because R2 env vars use placeholders.")
+        s3_bucket = None
+        s3_image_prefix = None
+
     run_dlt_silver(
-        s3_bucket=args.s3_bucket,
+        s3_bucket=s3_bucket,
         s3_key=args.s3_key,
         input_path=args.input,
-        s3_image_prefix=args.s3_image_prefix,
+        s3_image_prefix=s3_image_prefix,
         errors_path=args.errors,
         dataset_name=args.dataset,
         pg_dsn=args.pg_dsn,
