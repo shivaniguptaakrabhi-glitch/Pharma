@@ -204,8 +204,8 @@ def _uuid_sql(expr: sql.Composable) -> sql.Composed:
 
 
 def _list_order_expr(cols: set[str], alias: str, offset: int = 0) -> sql.Composed:
-    """Resolve DLT child list ordering column (_dlt_list_idx, or legacy _dlt_list_index)."""
-    idx_col = "_dlt_list_idx" if "_dlt_list_idx" in cols else ("_dlt_list_index" if "_dlt_list_index" in cols else None)
+    """Resolve DLT child list ordering column (_dlt_list_idx)."""
+    idx_col = "_dlt_list_idx" if "_dlt_list_idx" in cols else None
     a = sql.Identifier(alias)
     fallback = (
         sql.SQL("ROW_NUMBER() OVER (PARTITION BY m.medicine_id ORDER BY {a}._dlt_id)::integer").format(a=a)

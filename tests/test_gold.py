@@ -490,6 +490,16 @@ def test_gold_list_order_matches_dlt_silver_source_order(tmp_path):
                         ).fetchall()
                     ]
                     assert got_ddi == expected_ddi
+
+                    expected_fi = [f["factor"] for f in (rec.get("food_interactions") or [])]
+                    got_fi = [
+                        r[0]
+                        for r in cur.execute(
+                            f"SELECT factor FROM {gold_schema}.medicine_food_interactions WHERE medicine_id=%s ORDER BY interaction_order",
+                            (mid,),
+                        ).fetchall()
+                    ]
+                    assert got_fi == expected_fi
     finally:
         with psycopg.connect(dsn) as conn:
             conn.execute(f"DROP SCHEMA IF EXISTS {gold_schema} CASCADE; DROP SCHEMA IF EXISTS {silver_schema} CASCADE;")
