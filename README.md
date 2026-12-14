@@ -22,29 +22,58 @@ Batch ETL pipeline ingesting medicine data from Tata 1mg through **Bronze (CLI +
 ```
 
 ### Core Design Details
-- **Batch architecture, bounded memory:** Runs finite partition files end-to-end (`extract -> normalize -> load`). Large JSON/JSONL files are read incrementally in 1 MB chunks (`silver/normalize.py`) and checked against Postgres `content_hash` in 2,000-row batches (`hash_chunk_size=2000`).
-- **Deterministic partitions:** 10 static partitions (`part_01`..`part_10`) split crawl state, R2 uploads, Dagster retries, and `.dlt_pipelines/<partition>`.
-- **Data quality & quarantine:** Pre-load gate (`max_error_rate=0.05`) rejects empty or >5% invalid batches before touching Postgres; failed records go to `pharma.quarantine_medicines` + append-only `normalize_errors_*.jsonl`.
-- **Reliability & schema safety:** First-wins within-run deduplication, `data_type="freeze"` (new columns evolve; incompatible type flips fail loudly), PostgreSQL session advisory locking (`_SilverDb`), verified-only `image_storage_url`, and source-tracked pending package recovery (`silver/recovery.py`).
-- **Gold & API readiness:** Idempotent SQL migrations (`gold/migrations/0001`–`0004`), completeness-gated deletion, strict `_dlt_list_idx` child ordering, blocking `asset_check`s, and read-only `pharma_api_ro` views.
+- **Batch execution, bounded memory:** Finite partition files run end-to-end (`extract -> normalize -> load`). Large JSON/JSONL files stream in 1 MB chunks (`silver/normalize.py`) with 2,000-row Postgres `content_hash` lookups (`hash_chunk_size=2000`).
+- **Deterministic partitions:** 10 static partitions (`part_01`..`part_10`) isolate crawl state, R2 objects, Dagster retries, and `.dlt_pipelines/<partition>`.
+- **Quality gate & quarantine:** Pre-load check (`max_error_rate=0.05`) aborts >5% invalid or empty runs before Postgres writes; failed records route to `pharma.quarantine_medicines` + append-only `normalize_errors_*.jsonl`.
+- **Schema & concurrency safety:** First-wins within-run dedup, `data_type="freeze"` (new columns evolve; incompatible type flips fail loudly), Postgres advisory writer locks (`_SilverDb`), verified-only `image_storage_url`, and source-tracked pending package recovery (`silver/recovery.py`).
+- **Gold & API readiness:** Idempotent SQL migrations (`0001`–`0004`), completeness-gated deletion, strict `_dlt_list_idx` child ordering, blocking `asset_check`s, and read-only `pharma_api_ro` views.
 
 ## Module Layout
 
 - `bronze/` — `crawler.py`, `extractor.py`, `mapper.py`, `r2_upload.py`, `reparse.py`
-- `silver/` — `normalize.py` (Pydantic + streaming JSON), `dlt_loader.py` (orchestrator/CLI), `resources.py` (`dlt` resources + quality gate), `pg_ops.py` (locks/hash lookups/counts/pruning), `recovery.py` (pending-package stash & recovery), `schema_hints.py`, `coverage.py`
-- `gold/` — `build_tables.py` (10-table incremental sync + integrity checks), `migrate.py`, `queries.py`, `migrations/`
+- `silver/` — `normalize.py`, `dlt_loader.py`, `resources.py`, `pg_ops.py`, `recovery.py`, `schema_hints.py`, `coverage.py`
+- `gold/` — `build_tables.py`, `migrate.py`, `queries.py`, `migrations/`
 - `pharma_pipeline/` — Dagster `assets/`, `jobs.py`, `resources.py`, `sensors.py`, `defs` (`__init__.py`)
 
-## Setup
+---
+
+## Option A: Normal Local Setup (Python + Postgres)
+
+1. **Create `.env` and install dependencies:**
+   ```bash
+   cp .env.example .env
+   python -m venv .venv
+   # Windows PowerShell: .venv\Scripts\Activate.ps1   |   Linux/macOS: source .venv/bin/activate
+   pip install -r requirements-dev.txt
+   ```
+   Ensure PostgreSQL has database `pharma_db` created and `DATABASE_URL` in `.env` points to it (`postgresql://postgres:<password>@localhost:5432/pharma_db`).
+
+2. **Run Dagster locally (optional if triggering sensors instead of CLI):**
+   ```bash
+   set DAGSTER_HOME=%CD%\.dagster_home   # Linux/macOS: export DAGSTER_HOME="$PWD/.dagster_home"
+   dagster dev -m pharma_pipeline -p 3000
+   ```
+
+## Option B: Docker Compose Setup (Postgres + Dagster)
 
 ```bash
 cp .env.example .env
-pip install -r requirements-dev.txt
+docker compose up --build -d
 ```
 
-## Run Order (`crawl -> upload -> silver -> gold`)
+- **Dagster UI:** `http://localhost:3000` (`dagster.yaml` is mounted read-only; `./output` is mounted to `/app/output`).
+- **Sensors:** `r2_partitions_sensor` polls `<prefix>/partitions/` (with `<prefix>/shards/` fallback) -> triggers `silver_job`; `silver_to_gold_sensor` triggers `gold_job` once all 10 Silver partitions materialize.
+- **Stop / logs:** `docker compose logs -f dagster-daemon` · `docker compose down`
+- **Run CLI scripts inside Docker:**
+  ```bash
+  docker compose exec dagster-webserver python -m silver.dlt_loader --input output/1mg_data.json --pg-dsn "$DATABASE_URL"
+  ```
 
-1. **Crawl (Bronze CLI, outside Dagster)** — 10 deterministic partitions (`--shard-index` / `--total-shards` remain aliases):
+---
+
+## Pipeline Run Order (`crawl -> upload -> silver -> gold`)
+
+1. **Crawl (Bronze CLI, outside Dagster)** — 10 partitions (`--shard-index` / `--total-shards` remain aliases):
    ```bash
    python -m bronze.crawler --partition-index 1 --total-partitions 10 --concurrency 10 --download-images
    ```
@@ -55,20 +84,20 @@ pip install -r requirements-dev.txt
    python -m bronze.r2_upload --partitions-dir output/partitions
    ```
 
-3. **Silver (`dlt` -> PostgreSQL `pharma` schema)** — run via Dagster `r2_partitions_sensor` or CLI:
+3. **Silver (`dlt` -> `pharma_db.pharma`)** — via Dagster `r2_partitions_sensor` or CLI:
    ```bash
    python -m silver.dlt_loader --input output/1mg_data.json --pg-dsn "$DATABASE_URL"
    python -m silver.coverage --pg-dsn "$DATABASE_URL" --silver-schema pharma
    ```
+   Pending recovery CLI (if needed across shared `--pipelines-dir`): `--list-pending`, `--recover-pending`, `--abort-pending-source <source_key>`.
 
-4. **Gold (PostgreSQL `gold` schema)** — triggered by `silver_to_gold_sensor` after all 10 partitions, or manually:
+4. **Gold (`pharma_db.gold`)** — via `silver_to_gold_sensor` or CLI:
    ```bash
    python -m gold.build_tables --pg-dsn "$DATABASE_URL" --silver-schema pharma --gold-schema gold
    ```
 
-## Docker Compose & Tests
+## Tests
 
 ```bash
-docker compose up --build -d   # Dagster UI at http://localhost:3000
-pytest -v                      # Full test suite (set TEST_DATABASE_URL/DATABASE_URL for live Postgres tests)
+pytest -v
 ```
