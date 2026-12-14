@@ -64,6 +64,7 @@ class PostgresResource(ConfigurableResource):
     silver_schema: str = "pharma"
     gold_schema: str = "gold"
     api_role_name: str = "pharma_api_ro"
+    api_role_password: str = os.getenv("API_DB_PASSWORD", "")
     ensure_api_role: bool = True
 
     def connect(self) -> psycopg.Connection:

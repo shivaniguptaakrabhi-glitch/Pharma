@@ -59,6 +59,7 @@ def gold_medicines(
         ensure_api_readonly_role(
             dsn=postgres.dsn,
             role_name=postgres.api_role_name,
+            password=postgres.api_role_password or None,
             gold_schema=postgres.gold_schema,
             silver_schema=postgres.silver_schema,
         )

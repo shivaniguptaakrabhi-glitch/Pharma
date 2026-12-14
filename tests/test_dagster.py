@@ -179,6 +179,7 @@ def test_silver_to_gold_sensor_waits_for_all_10_partitions_then_triggers_gold():
         AssetKey,
         AssetMaterialization,
         DagsterInstance,
+        DagsterRunStatus,
         RunRequest,
         SkipReason,
         build_multi_asset_sensor_context,
@@ -203,15 +204,34 @@ def test_silver_to_gold_sensor_waits_for_all_10_partitions_then_triggers_gold():
                 AssetMaterialization(asset_key=asset_key, partition=f"part_{i:02d}")
             )
 
-        ctx2 = build_multi_asset_sensor_context(
+        # Even if all 10 partitions are materialized, wait while another silver_job run is active
+        silver_job_def = defs.resolve_job_def("silver_job")
+        active_run = instance.create_run_for_job(silver_job_def, status=DagsterRunStatus.STARTED)
+        ctx_busy = build_multi_asset_sensor_context(
             monitored_assets=[asset_key],
             instance=instance,
             cursor=ctx1.cursor,
             repository_def=defs.get_repository_def(),
         )
+        assert isinstance(silver_to_gold_sensor(ctx_busy), SkipReason)
+
+        # Once the active silver_job finishes, trigger gold_job once with confirm_silver_complete=True
+        from dagster._core.events import DagsterEvent, DagsterEventType
+
+        instance.handle_run_event(
+            active_run.run_id,
+            DagsterEvent(DagsterEventType.PIPELINE_SUCCESS.value, "silver_job"),
+        )
+        ctx2 = build_multi_asset_sensor_context(
+            monitored_assets=[asset_key],
+            instance=instance,
+            cursor=ctx_busy.cursor,
+            repository_def=defs.get_repository_def(),
+        )
         res2 = silver_to_gold_sensor(ctx2)
         assert isinstance(res2, RunRequest)
         assert res2.run_key.startswith("gold_after_silver_")
+        assert res2.run_config["ops"]["gold_medicines"]["config"]["confirm_silver_complete"] is True
 
         ctx3 = build_multi_asset_sensor_context(
             monitored_assets=[asset_key],

@@ -8,8 +8,10 @@ import re
 
 from dagster import (
     AssetKey,
+    DagsterRunStatus,
     MultiAssetSensorEvaluationContext,
     RunRequest,
+    RunsFilter,
     SensorEvaluationContext,
     SkipReason,
     multi_asset_sensor,
@@ -21,6 +23,12 @@ from pharma_pipeline.jobs import gold_job, silver_job
 from pharma_pipeline.resources import R2Resource
 
 _PARTITION_FILE_RE = re.compile(r"^(part_\d{2})\.(?:json|jsonl)$")
+_ACTIVE_RUN_STATUSES = [
+    DagsterRunStatus.QUEUED,
+    DagsterRunStatus.NOT_STARTED,
+    DagsterRunStatus.STARTING,
+    DagsterRunStatus.STARTED,
+]
 
 
 @sensor(job=silver_job, minimum_interval_seconds=60)
@@ -42,6 +50,8 @@ def r2_partitions_sensor(context: SensorEvaluationContext, r2: R2Resource):
     current_objects: dict[str, tuple[str, str, bool]] = {}
     paginator = s3.get_paginator("list_objects_v2")
     for prefix, is_legacy in ((partitions_prefix, False), (legacy_shards_prefix, True)):
+        if is_legacy and len(current_objects) >= len(valid_partitions):
+            break
         for page in paginator.paginate(Bucket=r2.bucket_name, Prefix=prefix):
             for obj in page.get("Contents", []) or []:
                 key = obj.get("Key") or ""
@@ -90,7 +100,7 @@ def r2_partitions_sensor(context: SensorEvaluationContext, r2: R2Resource):
     minimum_interval_seconds=30,
 )
 def silver_to_gold_sensor(context: MultiAssetSensorEvaluationContext):
-    """Trigger gold_job once all 10 Silver partitions have materialized and new Silver runs arrived."""
+    """Trigger gold_job once all 10 Silver partitions are materialized and no silver_job runs are active/queued."""
     asset_key = AssetKey("silver_postgres_medicines")
     records = context.latest_materialization_records_by_partition(asset_key)
     if not records:
@@ -101,9 +111,17 @@ def silver_to_gold_sensor(context: MultiAssetSensorEvaluationContext):
         missing = [p for p in SILVER_PARTITIONS.get_partition_keys() if p not in materialized]
         return SkipReason(f"Waiting for remaining Silver partitions before triggering Gold: {missing}")
 
+    active_silver_runs = context.instance.get_runs(
+        filters=RunsFilter(job_name="silver_job", statuses=_ACTIVE_RUN_STATUSES),
+        limit=1,
+    )
+    if active_silver_runs:
+        return SkipReason("Waiting for active/queued silver_job runs to complete before triggering Gold.")
+
     max_storage_id = max(rec.storage_id for rec in records.values())
     context.advance_all_cursors()
     return RunRequest(
         run_key=f"gold_after_silver_{max_storage_id}",
+        run_config={"ops": {"gold_medicines": {"config": {"confirm_silver_complete": True}}}},
         tags={"dagster/concurrency_key": "gold_postgres"},
     )

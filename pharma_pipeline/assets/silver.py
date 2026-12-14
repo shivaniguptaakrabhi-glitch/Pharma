@@ -31,6 +31,9 @@ class SilverRunConfig(Config):
     use_r2_source: bool = True
     json_path: str = ""
     r2_json_key: str = ""
+    loader_file_format: str = "csv"
+    hash_chunk_size: int = 2000
+    max_error_rate: float | None = 0.05
 
 
 @asset(
@@ -58,7 +61,8 @@ def silver_postgres_medicines(
     default_local = Path(f"output/partitions/{partition_id}.json")
     legacy_local = Path(f"output/shards/{partition_id}.json")
     resolved_local = default_local if (default_local.exists() or not legacy_local.exists()) else legacy_local
-    local_path = Path(config.json_path or resolved_local)
+    local_path = None if config.use_r2_source else Path(config.json_path or resolved_local)
+    s3_client = r2.get_client() if config.use_r2_source else None
 
     stats = run_dlt_silver(
         s3_bucket=r2.bucket_name if config.use_r2_source else None,
@@ -68,21 +72,30 @@ def silver_postgres_medicines(
         errors_path=Path(f"output/normalize_errors_{partition_id}.jsonl"),
         dataset_name=postgres.silver_schema,
         pg_dsn=postgres.dsn,
+        hash_chunk_size=config.hash_chunk_size,
         pipelines_dir=str(Path("output/.dlt_pipelines") / partition_id),
         public_base_url=r2.public_base_url,
+        max_error_rate=config.max_error_rate,
+        loader_file_format=config.loader_file_format or None,
+        s3_client=s3_client,
     )
     meta: dict[str, Any] = {
         "partition": MetadataValue.text(partition_id),
         "normalized_records": stats["normalized"],
+        "duplicates_skipped": stats.get("duplicates", 0),
+        "conflicting_duplicates": stats.get("conflicting_duplicates", 0),
         "unchanged_skipped": stats["unchanged"],
         "submitted_records": stats["submitted"],
         "quarantined_records": stats["quarantined"],
+        "quarantine_pruned": stats.get("quarantine_pruned", 0),
         "dlt_normalized_rows": stats["dlt_normalized_rows"],
         "dlt_quarantine_rows": stats["dlt_quarantine_rows"],
         "validation_errors": stats["errors"],
         "with_image": stats["with_image"],
         "with_verified_image": stats.get("with_verified_image", 0),
         "with_mrp": stats["with_mrp"],
+        "source_key": MetadataValue.text(str(stats.get("source_key") or "")),
+        "source_etag": MetadataValue.text(str(stats.get("source_etag") or "")),
         "postgres_schema": MetadataValue.text(stats["dataset"]),
     }
     if stats.get("inserted") is not None:
