@@ -1,7 +1,6 @@
 services:
   postgres:
     image: postgres:16-alpine
-    restart: unless-stopped
     env_file:
       - .env
     environment:
@@ -20,8 +19,6 @@ services:
 
   dagster-webserver:
     build: .
-    image: pharma-pipeline:latest
-    restart: unless-stopped
     env_file:
       - .env
     environment:
@@ -31,22 +28,14 @@ services:
       - "3000:3000"
     volumes:
       - dagster_home:/opt/dagster/dagster_home
-      - ./dagster.yaml:/opt/dagster/dagster_home/dagster.yaml:ro
       - ./output:/app/output
     depends_on:
       postgres:
         condition: service_healthy
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3000/server_info', timeout=3)"]
-      interval: 15s
-      timeout: 5s
-      retries: 5
     command: ["dagster-webserver", "-h", "0.0.0.0", "-p", "3000", "-m", "pharma_pipeline"]
 
   dagster-daemon:
     build: .
-    image: pharma-pipeline:latest
-    restart: unless-stopped
     env_file:
       - .env
     environment:
@@ -54,12 +43,9 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-pharma_db}
     volumes:
       - dagster_home:/opt/dagster/dagster_home
-      - ./dagster.yaml:/opt/dagster/dagster_home/dagster.yaml:ro
       - ./output:/app/output
     depends_on:
       postgres:
-        condition: service_healthy
-      dagster-webserver:
         condition: service_healthy
     command: ["dagster-daemon", "run", "-m", "pharma_pipeline"]
 

@@ -61,7 +61,7 @@ cp .env.example .env
 docker compose up --build -d
 ```
 
-- **Dagster UI:** `http://localhost:3000` (`dagster.yaml` is mounted read-only; `./output` is mounted to `/app/output`).
+- **Dagster UI:** `http://localhost:3000` (`./output` is mounted to `/app/output`).
 - **Sensors:** `r2_partitions_sensor` polls `<prefix>/partitions/` (with `<prefix>/shards/` fallback) -> triggers `silver_job`; `silver_to_gold_sensor` triggers `gold_job` once all 10 Silver partitions materialize.
 - **Stop / logs:** `docker compose logs -f dagster-daemon` · `docker compose down`
 - **Run CLI scripts inside Docker:**
