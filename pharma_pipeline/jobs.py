@@ -2,28 +2,49 @@
 
 from dagster import AssetSelection, define_asset_job
 
+from pharma_pipeline.assets.bronze import bronze_mapped_urls, bronze_r2_partitions
 from pharma_pipeline.assets.gold import gold_child_tables, gold_medicines
 from pharma_pipeline.assets.silver import silver_postgres_medicines
 from pharma_pipeline.constants import (
+    BRONZE_JOB_NAME,
+    BRONZE_MAP_JOB_NAME,
+    BRONZE_POOL,
     GOLD_JOB_NAME,
     POSTGRES_POOL,
     RUN_RETRY_ONLY_ON_CRASH_TAGS,
     SILVER_JOB_NAME,
 )
 
-_JOB_TAGS = {
+_BRONZE_JOB_TAGS = {
+    **RUN_RETRY_ONLY_ON_CRASH_TAGS,
+    "dagster/concurrency_key": BRONZE_POOL,
+}
+
+_POSTGRES_JOB_TAGS = {
     **RUN_RETRY_ONLY_ON_CRASH_TAGS,
     "dagster/concurrency_key": POSTGRES_POOL,
 }
 
+bronze_map_job = define_asset_job(
+    name=BRONZE_MAP_JOB_NAME,
+    selection=AssetSelection.assets(bronze_mapped_urls),
+    tags=_BRONZE_JOB_TAGS,
+)
+
+bronze_job = define_asset_job(
+    name=BRONZE_JOB_NAME,
+    selection=AssetSelection.assets(bronze_r2_partitions),
+    tags=_BRONZE_JOB_TAGS,
+)
+
 silver_job = define_asset_job(
     name=SILVER_JOB_NAME,
     selection=AssetSelection.assets(silver_postgres_medicines),
-    tags=_JOB_TAGS,
+    tags=_POSTGRES_JOB_TAGS,
 )
 
 gold_job = define_asset_job(
     name=GOLD_JOB_NAME,
     selection=AssetSelection.assets(gold_medicines, gold_child_tables),
-    tags=_JOB_TAGS,
+    tags=_POSTGRES_JOB_TAGS,
 )

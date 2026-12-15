@@ -7,6 +7,7 @@ import pytest
 from dagster import StaticPartitionsDefinition
 
 from pharma_pipeline import defs
+from pharma_pipeline.assets.bronze import bronze_mapped_urls, bronze_r2_partitions
 from pharma_pipeline.assets.gold import (
     GOLD_AUTOMATION,
     gold_child_quality_check,
@@ -15,13 +16,15 @@ from pharma_pipeline.assets.gold import (
     gold_quality_check,
 )
 from pharma_pipeline.assets.silver import SHARDS_PARTITIONS, silver_postgres_medicines
-from pharma_pipeline.constants import POSTGRES_POOL, RUN_RETRY_ONLY_ON_CRASH_TAGS
+from pharma_pipeline.constants import BRONZE_POOL, POSTGRES_POOL, RUN_RETRY_ONLY_ON_CRASH_TAGS
 
 
 def test_dagster_defs_structure():
     graph = defs.resolve_asset_graph()
     asset_keys = {k.to_user_string() for k in graph.get_all_asset_keys()}
     assert asset_keys == {
+        "bronze_mapped_urls",
+        "bronze_r2_partitions",
         "silver_postgres_medicines",
         "gold_medicines",
         "gold_child_tables",
@@ -29,6 +32,8 @@ def test_dagster_defs_structure():
 
     assert isinstance(SHARDS_PARTITIONS, StaticPartitionsDefinition)
     assert SHARDS_PARTITIONS.get_partition_keys() == [f"part_{i:02d}" for i in range(1, 11)]
+    assert bronze_mapped_urls.partitions_def is None
+    assert bronze_r2_partitions.partitions_def == SHARDS_PARTITIONS
     assert silver_postgres_medicines.partitions_def == SHARDS_PARTITIONS
     assert gold_medicines.partitions_def is None
     assert gold_child_tables.partitions_def is None
@@ -39,14 +44,22 @@ def test_dagster_defs_structure():
     assert next(iter(gold_quality_check.check_specs)).blocking is True
     assert next(iter(gold_child_quality_check.check_specs)).blocking is True
 
-    # Only 2 jobs, no schedules, 2 sensors (R2 shards -> silver, automation condition -> gold)
+    # 4 jobs (bronze map, bronze partitions, silver partitions, gold), 1 weekly crawl schedule, 3 sensors
+    bronze_map_job = defs.resolve_job_def("bronze_map_job")
+    bronze_job = defs.resolve_job_def("bronze_job")
     silver_job = defs.resolve_job_def("silver_job")
     gold_job = defs.resolve_job_def("gold_job")
+    assert bronze_map_job.partitions_def is None
+    assert bronze_job.partitions_def == SHARDS_PARTITIONS
     assert silver_job.partitions_def == SHARDS_PARTITIONS
     assert gold_job.partitions_def is None
-    assert len(defs.jobs) == 2
-    assert not (defs.schedules or [])
-    assert {s.name for s in (defs.sensors or [])} == {"r2_shards_sensor", "gold_automation_sensor"}
+    assert len(defs.jobs) == 4
+    assert {s.name for s in (defs.schedules or [])} == {"bronze_crawl_schedule"}
+    assert {s.name for s in (defs.sensors or [])} == {
+        "bronze_automation_sensor",
+        "r2_shards_sensor",
+        "gold_automation_sensor",
+    }
 
 
 def test_silver_job_single_partition_in_process_pass_and_error_handling(monkeypatch, tmp_path, capsys):
@@ -331,6 +344,8 @@ def test_dagster_pools_and_run_coordinator_concurrency_config(monkeypatch, tmp_p
         monkeypatch.setenv(k, "dummy")
     monkeypatch.setenv("DAGSTER_DATABASE_URL", "postgresql://dagster:dagster@dagster-postgres:5432/dagster_db")
 
+    assert bronze_mapped_urls.op.pool == BRONZE_POOL
+    assert bronze_r2_partitions.op.pool == BRONZE_POOL
     assert silver_postgres_medicines.op.pool == POSTGRES_POOL
     assert gold_medicines.op.pool == POSTGRES_POOL
     assert gold_child_tables.op.pool == POSTGRES_POOL
@@ -341,7 +356,7 @@ def test_dagster_pools_and_run_coordinator_concurrency_config(monkeypatch, tmp_p
     assert validation.success, validation.errors
     assert "postgres" in docker_cfg["storage"]
 
-    # Proof that both run-tag concurrency limits (tick 1+) and shared pharma_postgres pool serialize silver_job & gold_job
+    # Proof that both run-tag concurrency limits (tick 1+) and pools serialize within-stage runs without blocking Bronze vs Silver
     shutil.copy("dagster.yaml", tmp_path / "dagster.yaml")
     with DagsterInstance.from_config(str(tmp_path)) as inst:
         cfg = inst.get_concurrency_config()
@@ -357,15 +372,23 @@ def test_dagster_pools_and_run_coordinator_concurrency_config(monkeypatch, tmp_p
         assert ur1.tags == {}
         assert TagConcurrencyLimitsCounter(cfg.run_queue_config.tag_concurrency_limits, [ur1]).is_blocked(ur2) is False
 
-        # Both silver_job and gold_job carry dagster/concurrency_key == pharma_postgres + crash-only retry tags
+        # bronze_job carries BRONZE_POOL; silver_job and gold_job carry POSTGRES_POOL
+        bronze_def = defs.resolve_job_def("bronze_job")
         silver_def = defs.resolve_job_def("silver_job")
         gold_def = defs.resolve_job_def("gold_job")
-        expected_tags = {**RUN_RETRY_ONLY_ON_CRASH_TAGS, "dagster/concurrency_key": POSTGRES_POOL}
-        assert silver_def.tags == expected_tags
-        assert gold_def.tags == expected_tags
+        expected_bronze_tags = {**RUN_RETRY_ONLY_ON_CRASH_TAGS, "dagster/concurrency_key": BRONZE_POOL}
+        expected_pg_tags = {**RUN_RETRY_ONLY_ON_CRASH_TAGS, "dagster/concurrency_key": POSTGRES_POOL}
+        assert bronze_def.tags == expected_bronze_tags
+        assert silver_def.tags == expected_pg_tags
+        assert gold_def.tags == expected_pg_tags
 
+        b1 = inst.create_run_for_job(bronze_def, status=DagsterRunStatus.STARTED, tags=bronze_def.tags)
+        b2 = inst.create_run_for_job(bronze_def, status=DagsterRunStatus.NOT_STARTED, tags=bronze_def.tags)
         r1 = inst.create_run_for_job(silver_def, status=DagsterRunStatus.STARTED, tags=silver_def.tags)
         r2 = inst.create_run_for_job(gold_def, status=DagsterRunStatus.NOT_STARTED, tags=gold_def.tags)
+        # Same concurrency_key blocks (bronze vs bronze, silver vs gold); cross-pool (bronze vs silver) is NOT blocked
+        assert TagConcurrencyLimitsCounter(cfg.run_queue_config.tag_concurrency_limits, [b1]).is_blocked(b2) is True
+        assert TagConcurrencyLimitsCounter(cfg.run_queue_config.tag_concurrency_limits, [b1]).is_blocked(r2) is False
         assert TagConcurrencyLimitsCounter(cfg.run_queue_config.tag_concurrency_limits, [r1]).is_blocked(r2) is True
 
         # After pool initialization (tick 2+), GlobalOpConcurrencyLimitsCounter also blocks r2
@@ -687,3 +710,146 @@ def test_cli_partition_flags_and_legacy_shard_aliases(monkeypatch, tmp_path):
         r2_upload.main()
         listed = [o["Key"] for o in s3.list_objects_v2(Bucket="cli-test-bucket").get("Contents", [])]
         assert listed == ["tata-1mg/partitions/part_01.json"]
+
+
+def test_bronze_map_and_crawl_jobs_with_moto_r2_cycle_reset_and_captcha(monkeypatch, tmp_path):
+    import boto3
+    from dagster import Failure
+    from moto import mock_aws
+
+    from pharma_pipeline.resources import R2Resource
+
+    monkeypatch.setenv("PHARMA_OUTPUT_DIR", str(tmp_path))
+    monkeypatch.setenv("R2_ACCOUNT_ID", "")
+    monkeypatch.setenv("R2_ENDPOINT_URL", "")
+    monkeypatch.setenv("S3_ENDPOINT_URL", "")
+    monkeypatch.setenv("R2_ACCESS_KEY_ID", "test")
+    monkeypatch.setenv("R2_SECRET_ACCESS_KEY", "test")
+    monkeypatch.setenv("R2_BUCKET_NAME", "bronze-test-bucket")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test")
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
+    monkeypatch.setenv("DATABASE_URL", "dummy")
+
+    sample_urls = [
+        "https://www.1mg.com/drugs/dolo-650-1",
+        "https://www.1mg.com/drugs/calpol-500-2",
+        "https://www.1mg.com/generics/paracetamol-1",
+    ]
+
+    async def fake_map_required_urls(**_kw):
+        return sample_urls
+
+    r2 = R2Resource(
+        account_id="",
+        endpoint_url="",
+        access_key_id="test",
+        secret_access_key="test",
+        region="us-east-1",
+        bucket_name="bronze-test-bucket",
+        prefix="tata-1mg",
+    )
+
+    with mock_aws():
+        s3 = boto3.client("s3", region_name="us-east-1")
+        s3.create_bucket(Bucket="bronze-test-bucket")
+
+        bronze_map_job = defs.resolve_job_def("bronze_map_job")
+        with patch("pharma_pipeline.assets.bronze.map_required_urls", side_effect=fake_map_required_urls):
+            map_res = bronze_map_job.execute_in_process(resources={"r2": r2})
+        assert map_res.success is True
+
+        manifest_local = tmp_path / "mapped_urls.json"
+        assert manifest_local.exists()
+        manifest_data = json.loads(manifest_local.read_text(encoding="utf-8"))
+        assert manifest_data["urls"] == sample_urls
+        cycle_1 = manifest_data["cycle_id"]
+
+        r2_manifest = json.loads(
+            s3.get_object(Bucket="bronze-test-bucket", Key="tata-1mg/mapped_urls.json")["Body"].read().decode("utf-8")
+        )
+        assert r2_manifest["cycle_id"] == cycle_1
+
+        # Crawl part_01 (uses cached manifest, writes partition JSON + image, uploads both to R2)
+        seen_state_exists: list[bool] = []
+
+        async def fake_run_mapped_crawl(**kw):
+            state_db = kw["state_db"]
+            seen_state_exists.append(state_db.exists())
+            state_db.parent.mkdir(parents=True, exist_ok=True)
+            state_db.write_text("checkpoint", encoding="utf-8")
+            out_p = kw["output_path"]
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_text(json.dumps([{"medicine_id": "1mg_1", "medicineName": "Dolo"}]), encoding="utf-8")
+            if kw["images_dir"] is not None:
+                kw["images_dir"].mkdir(parents=True, exist_ok=True)
+                (kw["images_dir"] / "1mg_1.jpg").write_bytes(b"img-bytes")
+            return {"total_urls": 1, "pending_urls": 1, "ok": 1, "other": 0, "blocked_captcha": False}
+
+        bronze_job = defs.resolve_job_def("bronze_job")
+        with patch("pharma_pipeline.assets.bronze.run_mapped_crawl", side_effect=fake_run_mapped_crawl):
+            crawl_res = bronze_job.execute_in_process(partition_key="part_01", resources={"r2": r2})
+        assert crawl_res.success is True
+        assert seen_state_exists == [False]
+
+        listed_keys = {o["Key"] for o in s3.list_objects_v2(Bucket="bronze-test-bucket").get("Contents", [])}
+        assert "tata-1mg/partitions/part_01.json" in listed_keys
+        assert "tata-1mg/images/1mg_1.jpg" in listed_keys
+
+        # Retry within SAME cycle_id -> preserves SQLite checkpoint
+        with patch("pharma_pipeline.assets.bronze.run_mapped_crawl", side_effect=fake_run_mapped_crawl):
+            bronze_job.execute_in_process(partition_key="part_01", resources={"r2": r2})
+        assert seen_state_exists[-1] is True
+
+        # New cycle_id -> resets SQLite checkpoint for fresh crawl
+        with patch("pharma_pipeline.assets.bronze.map_required_urls", side_effect=fake_map_required_urls):
+            bronze_map_job.execute_in_process(resources={"r2": r2})
+        with patch("pharma_pipeline.assets.bronze.run_mapped_crawl", side_effect=fake_run_mapped_crawl):
+            bronze_job.execute_in_process(partition_key="part_01", resources={"r2": r2})
+        assert seen_state_exists[-1] is False
+
+        # Anti-bot / CAPTCHA stop -> fails fast without retries
+        async def fake_captcha(**_kw):
+            return {"total_urls": 1, "pending_urls": 1, "ok": 0, "other": 1, "blocked_captcha": True}
+
+        with patch("pharma_pipeline.assets.bronze.run_mapped_crawl", side_effect=fake_captcha):
+            with pytest.raises(Failure) as exc_info:
+                bronze_job.execute_in_process(partition_key="part_01", resources={"r2": r2})
+        assert exc_info.value.allow_retries is False
+
+
+def test_bronze_schedule_and_automation_sensor_trigger_all_10_partitions():
+    from dagster import (
+        AssetKey,
+        AssetMaterialization,
+        DagsterInstance,
+        DefaultScheduleStatus,
+        DefaultSensorStatus,
+        RunRequest,
+        build_schedule_context,
+        evaluate_automation_conditions,
+    )
+
+    from pharma_pipeline.schedules import bronze_crawl_schedule
+    from pharma_pipeline.sensors import bronze_automation_sensor
+
+    assert bronze_crawl_schedule.name == "bronze_crawl_schedule"
+    assert bronze_crawl_schedule.cron_schedule == "0 2 * * 0"
+    assert bronze_crawl_schedule.execution_timezone == "Asia/Kolkata"
+    assert bronze_crawl_schedule.default_status == DefaultScheduleStatus.RUNNING
+
+    req = bronze_crawl_schedule.evaluate_tick(build_schedule_context()).run_requests
+    assert len(req) == 1 and isinstance(req[0], RunRequest)
+
+    assert bronze_automation_sensor.name == "bronze_automation_sensor"
+    assert bronze_automation_sensor.default_status == DefaultSensorStatus.RUNNING
+
+    with DagsterInstance.ephemeral() as instance:
+        base = evaluate_automation_conditions(defs=defs, instance=instance)
+        assert base.get_num_requested(AssetKey("bronze_r2_partitions")) == 0
+
+        instance.report_runless_asset_event(AssetMaterialization(asset_key=AssetKey("bronze_mapped_urls")))
+        triggered = evaluate_automation_conditions(defs=defs, instance=instance, cursor=base.cursor)
+        assert triggered.get_requested_partitions(AssetKey("bronze_r2_partitions")) == {
+            f"part_{i:02d}" for i in range(1, 11)
+        }

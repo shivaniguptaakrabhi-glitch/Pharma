@@ -29,6 +29,7 @@ from dagster import (
     sensor,
 )
 
+from pharma_pipeline.assets.bronze import bronze_r2_partitions
 from pharma_pipeline.assets.gold import gold_child_tables, gold_medicines
 from pharma_pipeline.constants import (
     POSTGRES_POOL,
@@ -229,6 +230,14 @@ def r2_shards_sensor(context: SensorEvaluationContext, r2: R2Resource):
         skip_reason=None if run_requests else "All R2 partitions are loaded, queued/running, cooling down or backed off.",
     )
 
+
+bronze_automation_sensor = AutomationConditionSensorDefinition(
+    name="bronze_automation_sensor",
+    target=AssetSelection.assets(bronze_r2_partitions),
+    minimum_interval_seconds=30,
+    default_status=DefaultSensorStatus.RUNNING,
+    description="Launches all 10 Bronze crawl partitions whenever mapped URLs update.",
+)
 
 gold_automation_sensor = AutomationConditionSensorDefinition(
     name="gold_automation_sensor",

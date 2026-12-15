@@ -11,7 +11,7 @@ import sqlite3
 import time
 import zlib
 from pathlib import Path
-from typing import TextIO
+from typing import Any, TextIO
 from urllib.parse import urlparse
 
 import httpx
@@ -224,14 +224,20 @@ async def run_urls(
     fmt: str,
     images_dir: Path | None = None,
     html_dir: Path | None = None,
-) -> None:
+) -> dict[str, Any]:
     """Run resumable async crawl over an in-memory list of mapped URLs."""
     conn = init_state_db(state_db)
     pending = filter_pending_urls(urls, conn, limit)
     if not pending:
         logger.info("No pending URLs to crawl.")
         conn.close()
-        return
+        return {
+            "total_urls": len(urls),
+            "pending_urls": 0,
+            "ok": 0,
+            "other": 0,
+            "blocked_captcha": False,
+        }
 
     if images_dir is not None:
         images_dir.mkdir(parents=True, exist_ok=True)
@@ -240,6 +246,7 @@ async def run_urls(
     logger.info("Pending URLs: %d | concurrency=%d | format=%s | output=%s", len(pending), concurrency, fmt, output_path)
     sem = asyncio.Semaphore(concurrency)
     counts = {"ok": 0, "other": 0}
+    blocked_captcha = False
     start = time.monotonic()
     writer = CombinedWriter(output_path, fmt=fmt)
 
@@ -275,9 +282,16 @@ async def run_urls(
                     else:
                         counts["other"] += 1
                         if status == "blocked_captcha":
+                            blocked_captcha = True
                             logger.warning("Stopped: anti-bot/CAPTCHA detected on %s", u)
                             conn.commit()
-                            return
+                            return {
+                                "total_urls": len(urls),
+                                "pending_urls": len(pending),
+                                "ok": counts["ok"],
+                                "other": counts["other"],
+                                "blocked_captcha": True,
+                            }
 
                 writer.flush()
                 conn.commit()
@@ -296,6 +310,13 @@ async def run_urls(
         conn.close()
 
     logger.info("Finished: ok=%d, skipped/err=%d", counts["ok"], counts["other"])
+    return {
+        "total_urls": len(urls),
+        "pending_urls": len(pending),
+        "ok": counts["ok"],
+        "other": counts["other"],
+        "blocked_captcha": blocked_captcha,
+    }
 
 
 async def run_mapped_crawl(
@@ -315,8 +336,9 @@ async def run_mapped_crawl(
     total_shards: int | None = None,
     partition_index: int = 1,
     total_partitions: int = 1,
-) -> None:
-    """Map and filter Tata 1mg URLs via DomainMapper, optionally partition, and crawl directly."""
+    urls: list[str] | None = None,
+) -> dict[str, Any]:
+    """Map and filter Tata 1mg URLs via DomainMapper (or reuse supplied URLs), partition, and crawl."""
     if shard_index is not None:
         partition_index = shard_index
     if total_shards is not None:
@@ -326,19 +348,20 @@ async def run_mapped_crawl(
             f"Invalid partition configuration: partition_index={partition_index}, total_partitions={total_partitions}"
         )
 
-    urls = await map_required_urls(
-        domain="1mg.com",
-        source=map_source,
-        max_urls=-1,
-        concurrency=map_concurrency,
-        source_timeout=map_timeout,
-    )
+    if urls is None:
+        urls = await map_required_urls(
+            domain="1mg.com",
+            source=map_source,
+            max_urls=-1,
+            concurrency=map_concurrency,
+            source_timeout=map_timeout,
+        )
     if total_partitions > 1:
         target = partition_index - 1
         urls = [u for u in urls if (zlib.crc32(u.encode("utf-8")) % total_partitions) == target]
         logger.info("Partition %d/%d selected %d URLs", partition_index, total_partitions, len(urls))
 
-    await run_urls(
+    return await run_urls(
         urls=urls,
         output_path=output_path,
         state_db=state_db,

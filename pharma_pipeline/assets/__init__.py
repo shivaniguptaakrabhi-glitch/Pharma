@@ -1,1 +1,1 @@
-"""Dagster assets split by Silver and Gold pipeline stages (crawl runs via Bronze CLI)."""
+"""Dagster assets split by Bronze, Silver, and Gold pipeline stages."""

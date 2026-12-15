@@ -5,19 +5,19 @@ Batch ETL pipeline ingesting medicine data from Tata 1mg through **Bronze (CLI +
 ## Architecture
 
 ```text
-  Bronze CLI (outside Dagster)
-  bronze.crawler (--partition-index 1..10)
-        │  CRC32 URL partitioning -> output/partitions/part_01..10.json
+  Bronze Stage — Dagster bronze_map_job (bronze_crawl_schedule) -> bronze_job (part_01..10, pool: bronze_crawl)
+  bronze.mapper + bronze.crawler -> CRC32 URL partitioning -> output/partitions/part_01..10.json
+        │  bronze_automation_sensor triggers partitions; uploads to R2 (or run Bronze CLI manually)
         ▼
   Cloudflare R2 (S3-compatible)
-  <prefix>/partitions/part_XX.json · <prefix>/images/ · <prefix>/raw/
-        │  r2_partitions_sensor (ETag polling every 60s)
+  <prefix>/mapped_urls.json · <prefix>/partitions/part_XX.json · <prefix>/images/ · <prefix>/raw/
+        │  r2_shards_sensor (ETag polling every 60s)
         ▼
-  Silver Stage — Dagster silver_job (partitions part_01..part_10, pool: silver_postgres)
+  Silver Stage — Dagster silver_job (partitions part_01..part_10, pool: pharma_postgres)
   silver.dlt_loader -> PostgreSQL pharma_db.pharma (medicines, child tables, quarantine_medicines)
-        │  silver_to_gold_sensor (waits for all 10 partitions)
+        │  gold_automation_sensor (waits for all 10 partitions, none failed)
         ▼
-  Gold Stage — Dagster gold_job (pool: gold_postgres)
+  Gold Stage — Dagster gold_job (pool: pharma_postgres)
   gold.build_tables -> PostgreSQL pharma_db.gold (10 tables + api_medicines / medicine_substitutes views)
 ```
 
@@ -62,7 +62,7 @@ docker compose up --build -d
 ```
 
 - **Dagster UI:** `http://localhost:3000` (`./output` is mounted to `/app/output`).
-- **Sensors:** `r2_partitions_sensor` polls `<prefix>/partitions/` (with `<prefix>/shards/` fallback) -> triggers `silver_job`; `silver_to_gold_sensor` triggers `gold_job` once all 10 Silver partitions materialize.
+- **Automation & sensors:** `bronze_crawl_schedule` triggers weekly URL mapping (`bronze_map_job`) -> `bronze_automation_sensor` triggers `bronze_job` across `part_01`..`part_10` -> `r2_shards_sensor` polls `<prefix>/partitions/` (with `<prefix>/shards/` fallback) -> triggers `silver_job` -> `gold_automation_sensor` triggers `gold_job` once all 10 Silver partitions materialize cleanly.
 - **Stop / logs:** `docker compose logs -f dagster-daemon` · `docker compose down`
 - **Run CLI scripts inside Docker:**
   ```bash

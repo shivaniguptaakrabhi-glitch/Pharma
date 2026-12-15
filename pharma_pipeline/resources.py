@@ -59,8 +59,14 @@ class R2Resource(ConfigurableResource):
     def shard_json_key(self, shard_id: str) -> str:
         return f"{self.partitions_prefix()}{shard_id}.json"
 
+    def mapped_urls_key(self) -> str:
+        return f"{self.resolved_prefix()}/mapped_urls.json"
+
     def image_prefix(self) -> str:
         return f"{self.resolved_prefix()}/images"
+
+    def raw_prefix(self) -> str:
+        return f"{self.resolved_prefix()}/raw"
 
     def get_client(self):
         """Authenticated boto3 client with bounded timeouts, so a stalled R2 stream fails (and retries) instead of hanging."""

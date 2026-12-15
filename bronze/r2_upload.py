@@ -73,9 +73,9 @@ def list_existing_keys(s3, bucket: str, prefix: str) -> set[str]:
     return keys
 
 
-def upload_file_to_s3(local_path: Path, bucket: str, s3_key: str) -> str:
+def upload_file_to_s3(local_path: Path, bucket: str, s3_key: str, *, s3_client=None) -> str:
     """Upload a JSON/JSONL or binary file to S3 using multipart streaming."""
-    s3 = get_s3_client()
+    s3 = s3_client if s3_client is not None else get_s3_client()
     s3.head_bucket(Bucket=bucket)
     if local_path.suffix == ".jsonl":
         content_type = "application/x-ndjson"
@@ -123,6 +123,8 @@ def upload_images_to_s3(
     prefix: str = "tata-1mg/images",
     max_workers: int = 32,
     skip_existing: bool = True,
+    *,
+    s3_client=None,
 ) -> int:
     """Upload downloaded images concurrently to R2/S3, skipping keys already in storage."""
     if not images_dir.exists():
@@ -132,7 +134,7 @@ def upload_images_to_s3(
     if not files:
         return 0
 
-    s3 = get_s3_client()
+    s3 = s3_client if s3_client is not None else get_s3_client()
     s3.head_bucket(Bucket=bucket)
     existing_keys = list_existing_keys(s3, bucket, prefix) if skip_existing else set()
 
@@ -180,6 +182,8 @@ def upload_raw_html_to_s3(
     prefix: str = "tata-1mg/raw",
     max_workers: int = 32,
     skip_existing: bool = True,
+    *,
+    s3_client=None,
 ) -> int:
     """Upload gzipped raw HTML files (<medicine_id>.html.gz) concurrently to <prefix>/raw/."""
     if not raw_dir.exists():
@@ -188,7 +192,7 @@ def upload_raw_html_to_s3(
     if not files:
         return 0
 
-    s3 = get_s3_client()
+    s3 = s3_client if s3_client is not None else get_s3_client()
     s3.head_bucket(Bucket=bucket)
     existing_keys = list_existing_keys(s3, bucket, prefix) if skip_existing else set()
 
