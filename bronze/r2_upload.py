@@ -6,8 +6,11 @@ import argparse
 import logging
 import mimetypes
 import os
+import tempfile
+import zlib
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+from typing import Any
 
 import boto3
 from boto3.s3.transfer import TransferConfig
@@ -176,6 +179,66 @@ def upload_partitions_to_s3(
 upload_shards_to_s3 = upload_partitions_to_s3
 
 
+def split_s3_json_to_partitions(
+    bucket: str,
+    source_key: str,
+    prefix: str = "tata-1mg",
+    total_partitions: int = 10,
+    *,
+    s3_client: Any = None,
+) -> dict[str, Any]:
+    """Stream one combined R2 JSON array object into part_01..part_N.json under <prefix>/partitions/."""
+    from bronze.crawler import CombinedWriter
+    from silver.normalize import iter_s3_records
+
+    if total_partitions < 1:
+        raise ValueError("total_partitions must be >= 1")
+
+    s3 = s3_client if s3_client is not None else get_s3_client()
+    s3.head_bucket(Bucket=bucket)
+    target_prefix = f"{prefix.rstrip('/')}/partitions"
+
+    total_records = 0
+    counts = {f"part_{i:02d}": 0 for i in range(1, total_partitions + 1)}
+    uploaded_keys: list[str] = []
+
+    with tempfile.TemporaryDirectory(prefix="pharma_split_") as tmp_dir:
+        tmp_root = Path(tmp_dir)
+        writers = [CombinedWriter(tmp_root / f"part_{i:02d}.json", fmt="json") for i in range(1, total_partitions + 1)]
+        try:
+            for idx, record in enumerate(iter_s3_records(bucket, source_key, fmt="json", s3_client=s3)):
+                url = str(record.get("source_url") or "").strip()
+                slot = (zlib.crc32(url.encode("utf-8")) % total_partitions) if url else (idx % total_partitions)
+                writers[slot].write(record)
+                counts[f"part_{slot + 1:02d}"] += 1
+                total_records += 1
+        finally:
+            for w in writers:
+                w.close()
+
+        for i in range(1, total_partitions + 1):
+            part_file = tmp_root / f"part_{i:02d}.json"
+            dest_key = f"{target_prefix}/{part_file.name}"
+            upload_file_to_s3(part_file, bucket, dest_key, s3_client=s3)
+            uploaded_keys.append(dest_key)
+
+    logger.info(
+        "Split s3://%s/%s (%d records) -> %d JSON partitions under %s/",
+        bucket,
+        source_key,
+        total_records,
+        len(uploaded_keys),
+        target_prefix,
+    )
+    return {
+        "bucket": bucket,
+        "source_key": source_key,
+        "records_split": total_records,
+        "partition_keys": uploaded_keys,
+        "counts_per_partition": counts,
+    }
+
+
 def upload_raw_html_to_s3(
     raw_dir: Path,
     bucket: str,
@@ -236,6 +299,12 @@ def main() -> None:
     parser.add_argument("--images-dir", type=Path, default=Path("output/images"))
     parser.add_argument("--raw-dir", type=Path, default=Path("output/raw"), help="Directory of saved .html.gz files.")
     parser.add_argument("--s3-key", default=None, help="Explicit R2/S3 key for --json-path (defaults to <prefix>/<filename>).")
+    parser.add_argument(
+        "--split-s3-key",
+        default=None,
+        help="Stream one combined R2 JSON array key into <prefix>/partitions/part_01..part_N.json.",
+    )
+    parser.add_argument("--total-partitions", type=int, default=10, help="Number of JSON partitions for --split-s3-key.")
     parser.add_argument("--workers", type=int, default=32)
     args = parser.parse_args()
 
@@ -243,6 +312,15 @@ def main() -> None:
         raise SystemExit("Missing bucket: set R2_BUCKET_NAME (or S3_BUCKET_NAME) in .env or pass --bucket.")
 
     base_prefix = args.prefix.rstrip("/")
+    if args.split_s3_key:
+        split_s3_json_to_partitions(
+            bucket=args.bucket,
+            source_key=args.split_s3_key,
+            prefix=base_prefix,
+            total_partitions=args.total_partitions,
+        )
+        return
+
     if args.partitions_dir is not None:
         upload_partitions_to_s3(args.partitions_dir, bucket=args.bucket, prefix=f"{base_prefix}/partitions")
     elif args.json_path.exists():

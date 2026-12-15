@@ -106,6 +106,9 @@ def create_app(
         title="Tata 1mg Pharma Warehouse API",
         description="Read & diagnostics API over the 10 normalized Gold tables, views, and Silver pipeline metadata.",
         version="1.0.0",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
     )
 
     def _dsn() -> str:
@@ -113,13 +116,12 @@ def create_app(
 
     @app.get("/", tags=["health"])
     def root() -> dict[str, Any]:
-        """API overview and interactive documentation links."""
+        """API overview and health/stats routes."""
         return {
             "service": "Tata 1mg Pharma Warehouse API",
-            "docs": "/docs",
-            "redoc": "/redoc",
             "health": "/health",
             "stats": "/stats",
+            "medicines": "/medicines",
             "gold_schema": gold_schema,
             "silver_schema": silver_schema,
         }

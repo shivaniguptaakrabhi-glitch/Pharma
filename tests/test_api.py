@@ -71,7 +71,10 @@ def test_api_health_stats_and_migrations(api_client):
     client, sample_recs = api_client
     r_root = client.get("/")
     assert r_root.status_code == 200
-    assert r_root.json()["docs"] == "/docs"
+    assert "docs" not in r_root.json()
+    assert client.get("/docs").status_code == 404
+    assert client.get("/redoc").status_code == 404
+    assert client.get("/openapi.json").status_code == 404
 
     r_health = client.get("/health")
     assert r_health.status_code == 200

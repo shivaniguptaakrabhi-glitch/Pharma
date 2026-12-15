@@ -853,3 +853,51 @@ def test_bronze_schedule_and_automation_sensor_trigger_all_10_partitions():
         assert triggered.get_requested_partitions(AssetKey("bronze_r2_partitions")) == {
             f"part_{i:02d}" for i in range(1, 11)
         }
+
+
+def test_split_s3_json_to_partitions_triggers_r2_shards_sensor(monkeypatch):
+    from pathlib import Path
+
+    import boto3
+    from dagster import DagsterInstance, build_sensor_context
+    from moto import mock_aws
+
+    from bronze.r2_upload import split_s3_json_to_partitions
+    from pharma_pipeline.resources import R2Resource
+    from pharma_pipeline.sensors import r2_shards_sensor
+
+    monkeypatch.setenv("R2_ACCOUNT_ID", "")
+    monkeypatch.setenv("R2_ENDPOINT_URL", "")
+    monkeypatch.setenv("S3_ENDPOINT_URL", "")
+    monkeypatch.setenv("R2_ACCESS_KEY_ID", "test")
+    monkeypatch.setenv("R2_SECRET_ACCESS_KEY", "test")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test")
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
+
+    sample_records = json.loads(Path("output/1mg_data.json").read_text(encoding="utf-8"))[:25]
+    with mock_aws(), DagsterInstance.ephemeral() as instance:
+        s3 = boto3.client("s3", region_name="us-east-1")
+        s3.create_bucket(Bucket="1mg-scrape-bronze")
+        s3.put_object(
+            Bucket="1mg-scrape-bronze",
+            Key="1mg/1mg_data.json",
+            Body=json.dumps(sample_records).encode("utf-8"),
+        )
+
+        res = split_s3_json_to_partitions("1mg-scrape-bronze", "1mg/1mg_data.json", prefix="1mg", s3_client=s3)
+        assert res["records_split"] == 25
+        assert len(res["partition_keys"]) == 10
+        assert all(k.endswith(".json") for k in res["partition_keys"])
+
+        r2 = R2Resource(
+            account_id="",
+            endpoint_url="",
+            access_key_id="test",
+            secret_access_key="test",
+            region="us-east-1",
+            bucket_name="1mg-scrape-bronze",
+            prefix="1mg",
+        )
+        sensor_res = r2_shards_sensor(build_sensor_context(instance=instance, resources={"r2": r2}))
+        assert [r.partition_key for r in sensor_res.run_requests] == [f"part_{i:02d}" for i in range(1, 11)]
