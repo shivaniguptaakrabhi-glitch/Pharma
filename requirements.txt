@@ -10,6 +10,7 @@ psycopg==3.2.3
 psycopg2-binary==2.9.10
 dlt==1.33.0
 dagster==1.13.32
+dagster-postgres==0.29.32
 dagster-webserver==1.13.32
 fastapi==0.136.1
 uvicorn==0.46.0

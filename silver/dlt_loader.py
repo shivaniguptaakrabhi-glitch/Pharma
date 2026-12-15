@@ -41,10 +41,12 @@ from silver.recovery import (
 )
 from silver.resources import make_silver_resources
 from silver.schema_hints import (
+    DEFAULT_MAX_ERROR_RATE,
     EXPLICIT_COLUMNS,
     NESTED_HINTS,
     QUARANTINE_COLUMNS,
     SILVER_SCHEMA_CONTRACT,
+    SilverLoadError,
     SilverLockError,
     SilverQualityGateError,
     SilverReconciliationError,
@@ -54,10 +56,12 @@ load_dotenv()
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "DEFAULT_MAX_ERROR_RATE",
     "SILVER_SCHEMA_CONTRACT",
     "EXPLICIT_COLUMNS",
     "NESTED_HINTS",
     "QUARANTINE_COLUMNS",
+    "SilverLoadError",
     "SilverLockError",
     "SilverQualityGateError",
     "SilverReconciliationError",
@@ -141,7 +145,7 @@ def run_dlt_silver(
     destination: Any = "postgres",
     pipelines_dir: str | None = None,
     public_base_url: str | None = None,
-    max_error_rate: float | None = 0.05,
+    max_error_rate: float | None = DEFAULT_MAX_ERROR_RATE,
     loader_file_format: str | None = None,
     s3_client: Any = None,
 ) -> dict[str, Any]:
@@ -163,6 +167,7 @@ def run_dlt_silver(
     resolved_pipelines_dir = pipelines_dir or str(Path("output/.dlt_pipelines") / slug)
 
     stats: dict[str, Any] = {
+        "records_read": 0,
         "normalized": 0,
         "duplicates": 0,
         "conflicting_duplicates": 0,
@@ -179,6 +184,7 @@ def run_dlt_silver(
         "postgres_total_rows": None,
         "loads_ids": [],
         "errors": 0,
+        "error_rate": 0.0,
         "with_image": 0,
         "with_verified_image": 0,
         "with_mrp": 0,
@@ -287,7 +293,8 @@ def run_dlt_silver(
         ):
             raise SilverReconciliationError(
                 f"dlt normalized medicines={stats['dlt_normalized_rows']} quarantine={stats['dlt_quarantine_rows']}, "
-                f"but submitted medicines={stats['submitted']} quarantine={stats['quarantined']}."
+                f"but submitted medicines={stats['submitted']} quarantine={stats['quarantined']}.",
+                stats=stats,
             )
 
         if db is not None and dsn is not None and before_count is not None:
@@ -295,7 +302,8 @@ def run_dlt_silver(
             if stats["postgres_rows_written"] is not None and stats["postgres_rows_written"] != stats["submitted"]:
                 raise SilverReconciliationError(
                     f"Postgres wrote {stats['postgres_rows_written']} rows to {dataset_name}.medicines, "
-                    f"expected {stats['submitted']}."
+                    f"expected {stats['submitted']}.",
+                    stats=stats,
                 )
             stats["quarantine_pruned"] = db.prune_stale_quarantine(
                 source_key=source_key,

@@ -8,12 +8,14 @@ from dagster import StaticPartitionsDefinition
 
 from pharma_pipeline import defs
 from pharma_pipeline.assets.gold import (
+    GOLD_AUTOMATION,
     gold_child_quality_check,
     gold_child_tables,
     gold_medicines,
     gold_quality_check,
 )
-from pharma_pipeline.assets.silver import SILVER_PARTITIONS, silver_postgres_medicines
+from pharma_pipeline.assets.silver import SHARDS_PARTITIONS, silver_postgres_medicines
+from pharma_pipeline.constants import POSTGRES_POOL, RUN_RETRY_ONLY_ON_CRASH_TAGS
 
 
 def test_dagster_defs_structure():
@@ -25,30 +27,33 @@ def test_dagster_defs_structure():
         "gold_child_tables",
     }
 
-    assert isinstance(SILVER_PARTITIONS, StaticPartitionsDefinition)
-    assert SILVER_PARTITIONS.get_partition_keys() == [f"part_{i:02d}" for i in range(1, 11)]
-    assert silver_postgres_medicines.partitions_def == SILVER_PARTITIONS
+    assert isinstance(SHARDS_PARTITIONS, StaticPartitionsDefinition)
+    assert SHARDS_PARTITIONS.get_partition_keys() == [f"part_{i:02d}" for i in range(1, 11)]
+    assert silver_postgres_medicines.partitions_def == SHARDS_PARTITIONS
     assert gold_medicines.partitions_def is None
     assert gold_child_tables.partitions_def is None
 
-    # Blocking asset checks stop downstream execution on failure
-    assert next(iter(silver_postgres_medicines.check_specs)).blocking is True
+    # Silver enforces its hard gate before commit; its asset check is a non-blocking warning.
+    # Gold checks are blocking so gold_child_tables doesn't run if gold_medicines integrity fails.
+    assert next(iter(silver_postgres_medicines.check_specs)).blocking is False
     assert next(iter(gold_quality_check.check_specs)).blocking is True
     assert next(iter(gold_child_quality_check.check_specs)).blocking is True
 
-    # Only 2 jobs, no schedules, 2 event-driven sensors (R2 partitions -> silver, silver complete -> gold)
+    # Only 2 jobs, no schedules, 2 sensors (R2 shards -> silver, automation condition -> gold)
     silver_job = defs.resolve_job_def("silver_job")
     gold_job = defs.resolve_job_def("gold_job")
-    assert silver_job.partitions_def == SILVER_PARTITIONS
+    assert silver_job.partitions_def == SHARDS_PARTITIONS
     assert gold_job.partitions_def is None
     assert len(defs.jobs) == 2
     assert not (defs.schedules or [])
-    assert {s.name for s in (defs.sensors or [])} == {"r2_partitions_sensor", "silver_to_gold_sensor"}
+    assert {s.name for s in (defs.sensors or [])} == {"r2_shards_sensor", "gold_automation_sensor"}
 
 
-def test_silver_job_single_partition_in_process_pass_and_high_error_fail(monkeypatch, tmp_path, caplog):
-    import logging
-    caplog.set_level(logging.INFO)
+def test_silver_job_single_partition_in_process_pass_and_error_handling(monkeypatch, tmp_path, capsys):
+    from dagster import AssetCheckSeverity, Failure
+
+    from silver.dlt_loader import SilverQualityGateError
+
     for k in ("R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET_NAME", "DATABASE_URL"):
         monkeypatch.setenv(k, "dummy")
 
@@ -56,10 +61,15 @@ def test_silver_job_single_partition_in_process_pass_and_high_error_fail(monkeyp
     part_file.write_text(json.dumps([{"medicine_id": "1mg_1", "medicineName": "Dolo"}]), encoding="utf-8")
 
     ok_stats = {
+        "records_read": 20,
         "normalized": 20,
+        "duplicates": 0,
+        "conflicting_duplicates": 0,
         "unchanged": 0,
         "submitted": 20,
         "quarantined": 0,
+        "quarantine_pruned": 0,
+        "error_rate": 0.0,
         "dlt_normalized_rows": 20,
         "dlt_quarantine_rows": 0,
         "inserted": 20,
@@ -72,6 +82,8 @@ def test_silver_job_single_partition_in_process_pass_and_high_error_fail(monkeyp
         "with_verified_image": 0,
         "with_mrp": 20,
         "dataset": "pharma",
+        "source_key": str(part_file),
+        "source_etag": "",
     }
     silver_job = defs.resolve_job_def("silver_job")
     with patch("pharma_pipeline.assets.silver.run_dlt_silver", return_value=ok_stats):
@@ -84,29 +96,45 @@ def test_silver_job_single_partition_in_process_pass_and_high_error_fail(monkeyp
     assert len(evals_ok) == 1
     assert evals_ok[0].passed is True
 
-    # >5% bad records (2 errors out of 20 total = 10%) -> check fails
-    bad_stats = dict(ok_stats, normalized=18, errors=2, quarantined=2)
-    with patch("pharma_pipeline.assets.silver.run_dlt_silver", return_value=bad_stats):
-        res_bad = silver_job.execute_in_process(
+    # Above warn_error_rate (0.01) -> non-blocking WARN check fails, warning logged, run still succeeds
+    warn_stats = dict(ok_stats, normalized=19, errors=1, quarantined=1, error_rate=0.05)
+    capsys.readouterr()
+    with patch("pharma_pipeline.assets.silver.run_dlt_silver", return_value=warn_stats):
+        res_warn = silver_job.execute_in_process(
             partition_key="part_01",
             run_config={"ops": {"silver_postgres_medicines": {"config": {"use_r2_source": False, "json_path": str(part_file)}}}},
-            raise_on_error=False,
         )
-    assert any(r.levelno == logging.WARNING and "quarantined 2" in r.message for r in caplog.records)
-    evals_bad = res_bad.get_asset_check_evaluations()
-    assert len(evals_bad) == 1
-    assert evals_bad[0].passed is False
-    assert evals_bad[0].metadata["error_rate"].value == 0.1
+    assert res_warn.success is True
+    err_log = capsys.readouterr().err
+    assert "WARNING" in err_log and "1 quarantined" in err_log
+    evals_warn = res_warn.get_asset_check_evaluations()
+    assert len(evals_warn) == 1
+    assert evals_warn[0].passed is False
+    assert evals_warn[0].severity == AssetCheckSeverity.WARN
+    assert evals_warn[0].metadata["error_rate"].value == 0.05
+
+    # Hard quality gate error from loader -> non-retryable Failure
+    with patch(
+        "pharma_pipeline.assets.silver.run_dlt_silver",
+        side_effect=SilverQualityGateError("Error rate 10% exceeds limit 5% (2/20)", stats=dict(ok_stats, error_rate=0.1)),
+    ):
+        with pytest.raises(Failure) as exc_info:
+            silver_job.execute_in_process(
+                partition_key="part_01",
+                run_config={"ops": {"silver_postgres_medicines": {"config": {"use_r2_source": False, "json_path": str(part_file)}}}},
+            )
+    assert exc_info.value.allow_retries is False
 
 
-def test_r2_upload_partitions_dir_and_r2_partitions_sensor_with_legacy_fallback(monkeypatch, tmp_path):
+def test_r2_upload_partitions_dir_and_r2_shards_sensor_with_legacy_fallback(monkeypatch, tmp_path):
     import boto3
-    from dagster import RunRequest, SkipReason, build_sensor_context
+    from dagster import AssetMaterialization, DagsterInstance, SensorResult, build_sensor_context
     from moto import mock_aws
 
     from bronze.r2_upload import upload_partitions_to_s3
+    from pharma_pipeline.constants import SILVER_ASSET_KEY
     from pharma_pipeline.resources import R2Resource
-    from pharma_pipeline.sensors import r2_partitions_sensor
+    from pharma_pipeline.sensors import r2_shards_sensor
 
     monkeypatch.setenv("R2_ACCOUNT_ID", "")
     monkeypatch.setenv("R2_ENDPOINT_URL", "")
@@ -122,7 +150,7 @@ def test_r2_upload_partitions_dir_and_r2_partitions_sensor_with_legacy_fallback(
     (partitions_dir / "part_01.json").write_text(json.dumps([{"medicine_id": "1mg_1"}]), encoding="utf-8")
     (partitions_dir / "part_02.json").write_text(json.dumps([{"medicine_id": "1mg_2"}]), encoding="utf-8")
 
-    with mock_aws():
+    with mock_aws(), DagsterInstance.ephemeral() as instance:
         s3 = boto3.client("s3", region_name="us-east-1")
         s3.create_bucket(Bucket="pharma-test-bucket")
 
@@ -150,104 +178,150 @@ def test_r2_upload_partitions_dir_and_r2_partitions_sensor_with_legacy_fallback(
             bucket_name="pharma-test-bucket",
             prefix="tata-1mg",
         )
-        ctx = build_sensor_context(resources={"r2": r2})
-        reqs1 = list(r2_partitions_sensor(ctx))
-        assert all(isinstance(r, RunRequest) for r in reqs1)
-        assert [r.partition_key for r in reqs1] == ["part_01", "part_02", "part_03"]
-        # part_03 resolved via legacy shards/ passes explicit r2_json_key override
-        assert not reqs1[0].run_config
-        assert reqs1[2].run_config["ops"]["silver_postgres_medicines"]["config"]["r2_json_key"] == "tata-1mg/shards/part_03.json"
+        ctx = build_sensor_context(instance=instance, resources={"r2": r2})
+        res1 = r2_shards_sensor(ctx)
+        assert isinstance(res1, SensorResult)
+        assert [r.partition_key for r in res1.run_requests] == ["part_01", "part_02", "part_03"]
+        assert res1.run_requests[0].run_config["ops"]["silver_postgres_medicines"]["config"]["r2_json_key"] == "tata-1mg/partitions/part_01.json"
+        assert res1.run_requests[2].run_config["ops"]["silver_postgres_medicines"]["config"]["r2_json_key"] == "tata-1mg/shards/part_03.json"
+        for req in res1.run_requests:
+            assert req.tags["dagster/concurrency_key"] == POSTGRES_POOL
+            assert req.tags["dagster/retry_on_asset_or_op_failure"] == "false"
 
-        # Unchanged ETags -> SkipReason
-        ctx2 = build_sensor_context(cursor=ctx.cursor, resources={"r2": r2})
-        res2 = r2_partitions_sensor(ctx2)
-        assert isinstance(res2, SkipReason)
+        # Record successful materializations matching each object's ETag -> sensor skips
+        for req in res1.run_requests:
+            instance.report_runless_asset_event(
+                AssetMaterialization(
+                    asset_key=SILVER_ASSET_KEY,
+                    partition=req.partition_key,
+                    metadata={"source_etag": req.tags["r2_etag"]},
+                )
+            )
+        ctx2 = build_sensor_context(instance=instance, cursor=res1.cursor, resources={"r2": r2})
+        res2 = r2_shards_sensor(ctx2)
+        assert res2.run_requests == []
+        assert res2.skip_reason is not None
 
-        # Modify part_01 -> new ETag triggers only part_01
+        # Modify part_01 -> new ETag triggers only part_01 (attempt=1)
         s3.put_object(
             Bucket="pharma-test-bucket",
             Key="tata-1mg/partitions/part_01.json",
             Body=json.dumps([{"medicine_id": "1mg_1"}, {"medicine_id": "1mg_4"}]),
         )
-        ctx3 = build_sensor_context(cursor=ctx2.cursor, resources={"r2": r2})
-        reqs3 = list(r2_partitions_sensor(ctx3))
-        assert [r.partition_key for r in reqs3] == ["part_01"]
+        ctx3 = build_sensor_context(instance=instance, cursor=res2.cursor, resources={"r2": r2})
+        res3 = r2_shards_sensor(ctx3)
+        assert [r.partition_key for r in res3.run_requests] == ["part_01"]
+        assert res3.run_requests[0].tags["attempt"] == "1"
 
 
-def test_silver_to_gold_sensor_waits_for_all_10_partitions_then_triggers_gold():
+def test_r2_shards_sensor_retry_cooldown_and_recovery_probe_backoff():
+    from pharma_pipeline.sensors import (
+        COOLDOWN_SECONDS,
+        EXHAUSTED_COOLDOWN_SECONDS,
+        MAX_ATTEMPTS,
+        plan_shard_runs,
+    )
+
+    current = {"part_01": ("tata-1mg/partitions/part_01.json", "etag_v1")}
+    cursor: dict = {}
+
+    # Attempts 1..MAX_ATTEMPTS spaced by COOLDOWN_SECONDS
+    t = 10_000.0
+    for expected_attempt in range(1, MAX_ATTEMPTS + 1):
+        reqs, cursor, exhausted = plan_shard_runs(
+            current,
+            loaded=lambda _pk: None,
+            in_flight=lambda _pk: False,
+            cursor=cursor,
+            now=t,
+        )
+        assert len(reqs) == 1 and reqs[0][3] == expected_attempt
+        assert exhausted == []
+        if expected_attempt < MAX_ATTEMPTS:
+            # Before fast cooldown expires -> nothing requested
+            reqs_wait, cursor, exhausted_wait = plan_shard_runs(
+                current,
+                loaded=lambda _pk: None,
+                in_flight=lambda _pk: False,
+                cursor=cursor,
+                now=t + COOLDOWN_SECONDS - 1,
+            )
+            assert reqs_wait == []
+            assert exhausted_wait == []
+            t += COOLDOWN_SECONDS
+
+    # After MAX_ATTEMPTS runs and still not materialized -> emits newly_exhausted ONCE
+    reqs_ex1, cursor, exhausted1 = plan_shard_runs(
+        current,
+        loaded=lambda _pk: None,
+        in_flight=lambda _pk: False,
+        cursor=cursor,
+        now=t + 60,
+    )
+    assert reqs_ex1 == []
+    assert exhausted1 == ["part_01"]
+    assert cursor["part_01"]["exhausted_notified"] is True
+
+    # Subsequent ticks before 6h recovery probe -> no duplicate alert, no run request
+    reqs_ex2, cursor, exhausted2 = plan_shard_runs(
+        current,
+        loaded=lambda _pk: None,
+        in_flight=lambda _pk: False,
+        cursor=cursor,
+        now=t + EXHAUSTED_COOLDOWN_SECONDS - 60,
+    )
+    assert reqs_ex2 == []
+    assert exhausted2 == []
+
+    # After 6h recovery probe interval -> schedules attempt MAX_ATTEMPTS + 1 automatically
+    reqs_probe, cursor, exhausted3 = plan_shard_runs(
+        current,
+        loaded=lambda _pk: None,
+        in_flight=lambda _pk: False,
+        cursor=cursor,
+        now=t + EXHAUSTED_COOLDOWN_SECONDS + 1,
+    )
+    assert len(reqs_probe) == 1 and reqs_probe[0][3] == MAX_ATTEMPTS + 1
+    assert exhausted3 == []
+
+
+def test_gold_automation_sensor_waits_for_all_10_partitions_and_no_failed_silver():
     from dagster import (
         AssetKey,
         AssetMaterialization,
         DagsterInstance,
-        DagsterRunStatus,
-        RunRequest,
-        SkipReason,
-        build_multi_asset_sensor_context,
+        DefaultSensorStatus,
+        evaluate_automation_conditions,
     )
 
-    from pharma_pipeline.sensors import silver_to_gold_sensor
+    from pharma_pipeline.sensors import gold_automation_sensor
 
+    assert gold_automation_sensor.name == "gold_automation_sensor"
+    assert gold_automation_sensor.default_status == DefaultSensorStatus.RUNNING
+    assert GOLD_AUTOMATION is not None
+
+    silver_key = AssetKey("silver_postgres_medicines")
     with DagsterInstance.ephemeral() as instance:
-        asset_key = AssetKey("silver_postgres_medicines")
-        instance.report_runless_asset_event(AssetMaterialization(asset_key=asset_key, partition="part_01"))
-
-        ctx1 = build_multi_asset_sensor_context(
-            monitored_assets=[asset_key],
-            instance=instance,
-            repository_def=defs.get_repository_def(),
-        )
-        res1 = silver_to_gold_sensor(ctx1)
-        assert isinstance(res1, SkipReason)
+        instance.report_runless_asset_event(AssetMaterialization(asset_key=silver_key, partition="part_01"))
+        res_partial = evaluate_automation_conditions(defs=defs, instance=instance)
+        assert res_partial.total_requested == 0
 
         for i in range(2, 11):
             instance.report_runless_asset_event(
-                AssetMaterialization(asset_key=asset_key, partition=f"part_{i:02d}")
+                AssetMaterialization(asset_key=silver_key, partition=f"part_{i:02d}")
             )
-
-        # Even if all 10 partitions are materialized, wait while another silver_job run is active
-        silver_job_def = defs.resolve_job_def("silver_job")
-        active_run = instance.create_run_for_job(silver_job_def, status=DagsterRunStatus.STARTED)
-        ctx_busy = build_multi_asset_sensor_context(
-            monitored_assets=[asset_key],
-            instance=instance,
-            cursor=ctx1.cursor,
-            repository_def=defs.get_repository_def(),
-        )
-        assert isinstance(silver_to_gold_sensor(ctx_busy), SkipReason)
-
-        # Once the active silver_job finishes, trigger gold_job once with confirm_silver_complete=True
-        from dagster._core.events import DagsterEvent, DagsterEventType
-
-        instance.handle_run_event(
-            active_run.run_id,
-            DagsterEvent(DagsterEventType.PIPELINE_SUCCESS.value, "silver_job"),
-        )
-        ctx2 = build_multi_asset_sensor_context(
-            monitored_assets=[asset_key],
-            instance=instance,
-            cursor=ctx_busy.cursor,
-            repository_def=defs.get_repository_def(),
-        )
-        res2 = silver_to_gold_sensor(ctx2)
-        assert isinstance(res2, RunRequest)
-        assert res2.run_key.startswith("gold_after_silver_")
-        assert res2.run_config["ops"]["gold_medicines"]["config"]["confirm_silver_complete"] is True
-
-        ctx3 = build_multi_asset_sensor_context(
-            monitored_assets=[asset_key],
-            instance=instance,
-            cursor=ctx2.cursor,
-            repository_def=defs.get_repository_def(),
-        )
-        res3 = silver_to_gold_sensor(ctx3)
-        assert isinstance(res3, SkipReason)
+        res_complete = evaluate_automation_conditions(defs=defs, instance=instance, cursor=res_partial.cursor)
+        assert res_complete.get_num_requested(AssetKey("gold_medicines")) == 1
+        assert res_complete.total_requested >= 1
 
 
 def test_dagster_pools_and_run_coordinator_concurrency_config(monkeypatch, tmp_path):
     import shutil
     from pathlib import Path
-    from dagster import AssetSelection, DagsterInstance, DagsterRunStatus, define_asset_job
-    from dagster._core.instance.config import PoolGranularity
+    import yaml
+    from dagster import DagsterInstance, DagsterRunStatus
+    from dagster._config import validate_config
+    from dagster._core.instance.config import PoolGranularity, dagster_instance_config_schema
     from dagster._daemon.run_coordinator.queued_run_coordinator_daemon import (
         GlobalOpConcurrencyLimitsCounter,
         TagConcurrencyLimitsCounter,
@@ -255,12 +329,19 @@ def test_dagster_pools_and_run_coordinator_concurrency_config(monkeypatch, tmp_p
 
     for k in ("R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET_NAME", "DATABASE_URL"):
         monkeypatch.setenv(k, "dummy")
+    monkeypatch.setenv("DAGSTER_DATABASE_URL", "postgresql://dagster:dagster@dagster-postgres:5432/dagster_db")
 
-    assert silver_postgres_medicines.op.pool == "silver_postgres"
-    assert gold_medicines.op.pool == "gold_postgres"
-    assert gold_child_tables.op.pool == "gold_postgres"
+    assert silver_postgres_medicines.op.pool == POSTGRES_POOL
+    assert gold_medicines.op.pool == POSTGRES_POOL
+    assert gold_child_tables.op.pool == POSTGRES_POOL
 
-    # Proof that both run-tag concurrency limits (tick 1+) and pools (tick 2+) serialize silver_job
+    # Validate Docker Dagster instance config schema (PostgreSQL run/event storage + pool/tag/retry config)
+    docker_cfg = yaml.safe_load(Path("dagster.docker.yaml").read_text(encoding="utf-8"))
+    validation = validate_config(dagster_instance_config_schema(), docker_cfg)
+    assert validation.success, validation.errors
+    assert "postgres" in docker_cfg["storage"]
+
+    # Proof that both run-tag concurrency limits (tick 1+) and shared pharma_postgres pool serialize silver_job & gold_job
     shutil.copy("dagster.yaml", tmp_path / "dagster.yaml")
     with DagsterInstance.from_config(str(tmp_path)) as inst:
         cfg = inst.get_concurrency_config()
@@ -276,12 +357,15 @@ def test_dagster_pools_and_run_coordinator_concurrency_config(monkeypatch, tmp_p
         assert ur1.tags == {}
         assert TagConcurrencyLimitsCounter(cfg.run_queue_config.tag_concurrency_limits, [ur1]).is_blocked(ur2) is False
 
-        # Serialized silver_job carries dagster/concurrency_key run tag AND asset pool
-        job_def = defs.resolve_job_def("silver_job")
-        assert job_def.tags == {"dagster/concurrency_key": "silver_postgres"}
-        r1 = inst.create_run_for_job(job_def, status=DagsterRunStatus.STARTED, tags=job_def.tags)
-        r2 = inst.create_run_for_job(job_def, status=DagsterRunStatus.NOT_STARTED, tags=job_def.tags)
-        assert r1.tags.get("dagster/concurrency_key") == "silver_postgres"
+        # Both silver_job and gold_job carry dagster/concurrency_key == pharma_postgres + crash-only retry tags
+        silver_def = defs.resolve_job_def("silver_job")
+        gold_def = defs.resolve_job_def("gold_job")
+        expected_tags = {**RUN_RETRY_ONLY_ON_CRASH_TAGS, "dagster/concurrency_key": POSTGRES_POOL}
+        assert silver_def.tags == expected_tags
+        assert gold_def.tags == expected_tags
+
+        r1 = inst.create_run_for_job(silver_def, status=DagsterRunStatus.STARTED, tags=silver_def.tags)
+        r2 = inst.create_run_for_job(gold_def, status=DagsterRunStatus.NOT_STARTED, tags=gold_def.tags)
         assert TagConcurrencyLimitsCounter(cfg.run_queue_config.tag_concurrency_limits, [r1]).is_blocked(r2) is True
 
         # After pool initialization (tick 2+), GlobalOpConcurrencyLimitsCounter also blocks r2
@@ -316,17 +400,25 @@ def test_silver_partitions_use_distinct_dlt_pipelines_dirs(monkeypatch, tmp_path
     def fake_run_dlt_silver(**kw):
         seen_dirs[Path(kw["input_path"]).stem] = kw["pipelines_dir"]
         return {
+            "records_read": 5,
             "normalized": 5,
+            "duplicates": 0,
+            "conflicting_duplicates": 0,
             "unchanged": 0,
             "submitted": 5,
             "quarantined": 0,
+            "quarantine_pruned": 0,
+            "error_rate": 0.0,
             "dlt_normalized_rows": 5,
             "dlt_quarantine_rows": 0,
+            "loads_ids": ["l1"],
             "errors": 0,
             "with_image": 0,
             "with_verified_image": 0,
             "with_mrp": 5,
             "dataset": "pharma",
+            "source_key": str(kw["input_path"]),
+            "source_etag": "",
         }
 
     silver_job = defs.resolve_job_def("silver_job")
@@ -356,17 +448,19 @@ def test_packaging_artifacts_and_env_example():
     import yaml
 
     compose = yaml.safe_load(Path("docker-compose.yml").read_text(encoding="utf-8"))
-    assert {"postgres", "dagster-webserver", "dagster-daemon"} <= set(compose["services"])
+    assert {"postgres", "dagster-postgres", "dagster-webserver", "dagster-daemon"} <= set(compose["services"])
     assert Path("Dockerfile").exists()
+    assert Path("dagster.docker.yaml").exists()
     assert Path("README.md").exists()
 
     env_ex = Path(".env.example").read_text(encoding="utf-8")
-    for var in ("R2_ENDPOINT_URL", "R2_PUBLIC_BASE_URL", "DATABASE_URL"):
+    for var in ("R2_ENDPOINT_URL", "R2_PUBLIC_BASE_URL", "DATABASE_URL", "DAGSTER_DATABASE_URL"):
         assert var in env_ex
 
     req_prod = Path("requirements.txt").read_text(encoding="utf-8")
     req_dev = Path("requirements-dev.txt").read_text(encoding="utf-8")
     assert "pytest" not in req_prod
+    assert "dagster-postgres==" in req_prod
     assert "pytest==" in req_dev
     assert "moto" in req_dev
 

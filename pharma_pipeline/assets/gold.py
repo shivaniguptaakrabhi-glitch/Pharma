@@ -7,6 +7,7 @@ from dagster import (
     AllPartitionMapping,
     AssetCheckResult,
     AssetDep,
+    AutomationCondition,
     AssetExecutionContext,
     Backoff,
     Config,
@@ -24,9 +25,17 @@ from gold.build_tables import (
     sync_gold_medicines,
 )
 from pharma_pipeline.assets.silver import silver_postgres_medicines
+from pharma_pipeline.constants import POSTGRES_POOL
 from pharma_pipeline.resources import PostgresResource
 
 logger = logging.getLogger(__name__)
+
+# Run Gold when Silver has changed AND every Silver shard has been loaded at least once AND none is queued/running
+# (all built into eager()), AND no Silver shard is currently in a failed state. Without the last clause eager() would
+# publish a mix of new and old shards while one shard is failing.
+GOLD_AUTOMATION = AutomationCondition.eager() & ~AutomationCondition.any_deps_match(
+    AutomationCondition.execution_failed()
+)
 
 
 class GoldSyncConfig(Config):
@@ -39,8 +48,9 @@ class GoldSyncConfig(Config):
 @asset(
     group_name="gold",
     deps=[AssetDep(silver_postgres_medicines, partition_mapping=AllPartitionMapping())],
+    automation_condition=GOLD_AUTOMATION,
     retry_policy=RetryPolicy(max_retries=2, delay=15, backoff=Backoff.EXPONENTIAL),
-    pool="gold_postgres",
+    pool=POSTGRES_POOL,
 )
 def gold_medicines(
     context: AssetExecutionContext,
@@ -59,7 +69,7 @@ def gold_medicines(
         ensure_api_readonly_role(
             dsn=postgres.dsn,
             role_name=postgres.api_role_name,
-            password=postgres.api_role_password or None,
+            password=postgres.resolved_api_role_password(),
             gold_schema=postgres.gold_schema,
             silver_schema=postgres.silver_schema,
         )
@@ -90,8 +100,9 @@ def gold_medicines(
 @asset(
     group_name="gold",
     deps=[gold_medicines],
+    automation_condition=AutomationCondition.eager() & AutomationCondition.all_deps_blocking_checks_passed(),
     retry_policy=RetryPolicy(max_retries=2, delay=15, backoff=Backoff.EXPONENTIAL),
-    pool="gold_postgres",
+    pool=POSTGRES_POOL,
 )
 def gold_child_tables(
     context: AssetExecutionContext,

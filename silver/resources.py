@@ -20,6 +20,7 @@ from silver.normalize import (
 )
 from silver.pg_ops import fetch_chunk_hashes, fetch_chunk_image_state
 from silver.schema_hints import (
+    DEFAULT_MAX_ERROR_RATE,
     EXPLICIT_COLUMNS,
     NESTED_HINTS,
     QUARANTINE_COLUMNS,
@@ -40,7 +41,7 @@ def make_silver_resources(
     hash_chunk_size: int = 2000,
     source_key: str | None = None,
     public_base_url: str | None = None,
-    max_error_rate: float | None = 0.05,
+    max_error_rate: float | None = DEFAULT_MAX_ERROR_RATE,
     quarantine_ids_out: list[str] | None = None,
     quarantine_staging_path: Path | None = None,
     fetch_hashes_fn: Callable[[str, str, list[str]], dict[str, str]] | None = None,
@@ -151,6 +152,7 @@ def make_silver_resources(
             quarantine_staging_path.open("w", encoding="utf-8") as stage_f,
         ):
             for record_idx, raw in enumerate(stream):
+                stats["records_read"] = stats.get("records_read", 0) + 1
                 try:
                     norm = normalize_record(
                         raw,
@@ -202,15 +204,20 @@ def make_silver_resources(
 
         total_seen = stats["normalized"] + stats["duplicates"] + stats["errors"]
         if total_seen == 0:
-            raise SilverQualityGateError(f"Source '{source_key or '<stream>'}' contained no records.")
-        if max_error_rate is not None:
-            denom = stats["normalized"] + stats["errors"]
-            err_rate = (stats["errors"] / denom) if denom > 0 else 1.0
-            if err_rate > max_error_rate:
-                raise SilverQualityGateError(
-                    f"Silver quality gate tripped: {stats['errors']}/{denom} invalid records "
-                    f"({err_rate:.1%} > {max_error_rate:.1%})."
-                )
+            stats["error_rate"] = 1.0
+            raise SilverQualityGateError(
+                f"Source '{source_key or '<stream>'}' contained no records.",
+                stats=stats,
+            )
+        denom = stats["normalized"] + stats["errors"]
+        err_rate = (stats["errors"] / denom) if denom > 0 else 1.0
+        stats["error_rate"] = round(err_rate, 6)
+        if max_error_rate is not None and err_rate > max_error_rate:
+            raise SilverQualityGateError(
+                f"Silver quality gate tripped: {stats['errors']}/{denom} invalid records "
+                f"({err_rate:.1%} > {max_error_rate:.1%}).",
+                stats=stats,
+            )
 
         if chunk_map:
             yield from _flush_chunk(chunk_map)

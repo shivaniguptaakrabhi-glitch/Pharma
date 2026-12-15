@@ -6,6 +6,8 @@ from typing import Any
 
 import dlt
 
+DEFAULT_MAX_ERROR_RATE = 0.05
+
 SILVER_SCHEMA_CONTRACT = {
     "tables": "evolve",
     "columns": "evolve",
@@ -17,11 +19,19 @@ class SilverLockError(RuntimeError):
     """Raised when another Silver loader holds the advisory writer lock."""
 
 
-class SilverQualityGateError(RuntimeError):
+class SilverLoadError(RuntimeError):
+    """Base error for non-retryable Silver load failures carrying run stats metadata."""
+
+    def __init__(self, message: str, *, stats: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.stats = dict(stats or {})
+
+
+class SilverQualityGateError(SilverLoadError):
     """Raised when input has no records or validation error rate exceeds max_error_rate."""
 
 
-class SilverReconciliationError(RuntimeError):
+class SilverReconciliationError(SilverLoadError):
     """Raised when Postgres/dlt row counts do not match submitted counts."""
 
 
