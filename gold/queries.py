@@ -132,12 +132,12 @@ def search_medicines(
         LEFT JOIN LATERAL (
             SELECT mi.image_url, mi.image_s3_key, mi.image_storage_url
             FROM {g}.medicine_images mi
-            WHERE mi.medicine_id = m.medicine_id
+            WHERE mi.medicine_uuid = m.medicine_uuid
             ORDER BY mi.is_primary DESC, mi.image_order ASC
             LIMIT 1
         ) img ON TRUE
         LEFT JOIN {g}.medicine_parties mfr
-            ON mfr.medicine_id = m.medicine_id AND mfr.party_role = 'manufacturer'
+            ON mfr.medicine_uuid = m.medicine_uuid AND mfr.party_role = 'manufacturer'
         {where_clause}
         {order_clause}
         LIMIT %s

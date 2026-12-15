@@ -204,6 +204,11 @@ def _uuid_sql(expr: sql.Composable) -> sql.Composed:
     ).format(expr=expr)
 
 
+def _med_uuid_sql(alias: str = "m") -> sql.Composed:
+    """Deterministic UUID expression matching gold.medicines.medicine_uuid."""
+    return _uuid_sql(sql.SQL("'tata-1mg:' || {a}.medicine_id").format(a=sql.Identifier(alias)))
+
+
 def _list_order_expr(cols: set[str], alias: str, offset: int = 0) -> sql.Composed:
     """Resolve DLT child list ordering column (_dlt_list_idx)."""
     idx_col = "_dlt_list_idx" if "_dlt_list_idx" in cols else None
@@ -365,7 +370,7 @@ def sync_gold_medicines(
                 else sql.SQL("'{}'::jsonb")
             )
             extra_expr = _extra_jsonb_sql(med_cols, _KNOWN_SILVER_MEDICINE_COLS, "m")
-            med_uuid_expr = _uuid_sql(sql.SQL("'tata-1mg:' || m.medicine_id"))
+            med_uuid_expr = _med_uuid_sql("m")
 
             insert_cols = sql.SQL(", ").join(
                 [sql.Identifier(c) for c in _MEDICINE_SCALAR_COLS]
@@ -379,7 +384,7 @@ def sync_gold_medicines(
                 [
                     sql.SQL("{col} = EXCLUDED.{col}").format(col=sql.Identifier(c))
                     for c in _MEDICINE_SCALAR_COLS
-                    if c != "medicine_id"
+                    if c != "medicine_uuid"
                 ]
                 + [sql.SQL("row_hash = EXCLUDED.row_hash"), sql.SQL("updated_at = NOW()")]
             )
@@ -446,7 +451,7 @@ def sync_gold_medicines(
                     INSERT INTO {g}.medicines ({insert_cols})
                     SELECT {select_cols}
                     FROM src s
-                    ON CONFLICT (medicine_id) DO UPDATE SET
+                    ON CONFLICT (medicine_uuid) DO UPDATE SET
                         {update_assigns}
                     WHERE {g}.medicines.row_hash IS DISTINCT FROM EXCLUDED.row_hash
                     RETURNING (xmax = 0) AS is_inserted
@@ -604,6 +609,8 @@ def _sync_simple_text_child(
 
     union_sql = sql.SQL("\nUNION ALL\n").join(parts)
     pk_expr = _uuid_sql(sql.SQL("{pfx} || sr.medicine_id || ':' || sr.item_order::text").format(pfx=sql.Literal(f"{uid_prefix}:")))
+    med_uuid_sr = _med_uuid_sql("sr")
+    med_uuid_m = _med_uuid_sql("m")
 
     reconcile_sql = sql.SQL(
         """
@@ -621,6 +628,7 @@ def _sync_simple_text_child(
         src AS (
             SELECT
                 {pk_expr} AS {pk_col},
+                {med_uuid_sr} AS medicine_uuid,
                 sr.medicine_id,
                 sr.item_order AS {order_col},
                 sr.item_text AS {text_col},
@@ -629,21 +637,23 @@ def _sync_simple_text_child(
         ),
         deleted AS (
             DELETE FROM {g}.{gtbl} tgt
-            WHERE EXISTS (SELECT 1 FROM {s}.medicines m WHERE m.medicine_id = tgt.medicine_id)
+            WHERE EXISTS (SELECT 1 FROM {s}.medicines m WHERE {med_uuid_m} = tgt.medicine_uuid)
               AND NOT EXISTS (
-                  SELECT 1 FROM src s WHERE s.medicine_id = tgt.medicine_id AND s.{order_col} = tgt.{order_col}
+                  SELECT 1 FROM src s WHERE s.medicine_uuid = tgt.medicine_uuid AND s.{order_col} = tgt.{order_col}
               )
             RETURNING 1
         ),
         upserted AS (
-            INSERT INTO {g}.{gtbl} ({pk_col}, medicine_id, {order_col}, {text_col}, row_hash, created_at, updated_at)
-            SELECT s.{pk_col}, s.medicine_id, s.{order_col}, s.{text_col}, s.row_hash, NOW(), NOW()
+            INSERT INTO {g}.{gtbl} ({pk_col}, medicine_uuid, medicine_id, {order_col}, {text_col}, row_hash, created_at, updated_at)
+            SELECT s.{pk_col}, s.medicine_uuid, s.medicine_id, s.{order_col}, s.{text_col}, s.row_hash, NOW(), NOW()
             FROM src s
-            ON CONFLICT (medicine_id, {order_col}) DO UPDATE SET
+            ON CONFLICT (medicine_uuid, {order_col}) DO UPDATE SET
+                medicine_id = EXCLUDED.medicine_id,
                 {text_col} = EXCLUDED.{text_col},
                 row_hash = EXCLUDED.row_hash,
                 updated_at = NOW()
             WHERE {g}.{gtbl}.row_hash IS DISTINCT FROM EXCLUDED.row_hash
+               OR {g}.{gtbl}.medicine_id IS DISTINCT FROM EXCLUDED.medicine_id
             RETURNING (xmax = 0) AS is_inserted
         )
         SELECT
@@ -654,6 +664,8 @@ def _sync_simple_text_child(
     ).format(
         union_sql=union_sql,
         pk_expr=pk_expr,
+        med_uuid_sr=med_uuid_sr,
+        med_uuid_m=med_uuid_m,
         pk_col=sql.Identifier(pk_col),
         order_col=sql.Identifier(order_col),
         text_col=sql.Identifier(text_col),
@@ -707,6 +719,8 @@ def _sync_ingredients(cur, silver_schema: str, gold_schema: str) -> dict[str, in
         else sql.SQL("NULL::numeric(12,4)")
     )
     pk_expr = _uuid_sql(sql.SQL("'ing:' || sr.medicine_id || ':' || sr.ingredient_order::text"))
+    med_uuid_sr = _med_uuid_sql("sr")
+    med_uuid_m = _med_uuid_sql("m")
 
     cur.execute(
         sql.SQL(
@@ -728,30 +742,32 @@ def _sync_ingredients(cur, silver_schema: str, gold_schema: str) -> dict[str, in
             src AS (
                 SELECT
                     {pk_expr} AS ingredient_id,
+                    {med_uuid_sr} AS medicine_uuid,
                     sr.*,
                     md5(to_jsonb(sr)::text) AS row_hash
                 FROM src_raw sr
             ),
             deleted AS (
                 DELETE FROM {g}.medicine_ingredients tgt
-                WHERE EXISTS (SELECT 1 FROM {s}.medicines m WHERE m.medicine_id = tgt.medicine_id)
+                WHERE EXISTS (SELECT 1 FROM {s}.medicines m WHERE {med_uuid_m} = tgt.medicine_uuid)
                   AND NOT EXISTS (
-                      SELECT 1 FROM src s WHERE s.medicine_id = tgt.medicine_id AND s.ingredient_order = tgt.ingredient_order
+                      SELECT 1 FROM src s WHERE s.medicine_uuid = tgt.medicine_uuid AND s.ingredient_order = tgt.ingredient_order
                   )
                 RETURNING 1
             ),
             upserted AS (
                 INSERT INTO {g}.medicine_ingredients (
-                    ingredient_id, medicine_id, ingredient_order, ingredient_name, ingredient_slug,
+                    ingredient_id, medicine_uuid, medicine_id, ingredient_order, ingredient_name, ingredient_slug,
                     ingredient_strength_raw, strength_value, strength_unit, additional_data,
                     row_hash, created_at, updated_at
                 )
                 SELECT
-                    s.ingredient_id, s.medicine_id, s.ingredient_order, s.ingredient_name, s.ingredient_slug,
+                    s.ingredient_id, s.medicine_uuid, s.medicine_id, s.ingredient_order, s.ingredient_name, s.ingredient_slug,
                     s.ingredient_strength_raw, s.strength_value, s.strength_unit, s.additional_data,
                     s.row_hash, NOW(), NOW()
                 FROM src s
-                ON CONFLICT (medicine_id, ingredient_order) DO UPDATE SET
+                ON CONFLICT (medicine_uuid, ingredient_order) DO UPDATE SET
+                    medicine_id = EXCLUDED.medicine_id,
                     ingredient_name = EXCLUDED.ingredient_name,
                     ingredient_slug = EXCLUDED.ingredient_slug,
                     ingredient_strength_raw = EXCLUDED.ingredient_strength_raw,
@@ -761,6 +777,7 @@ def _sync_ingredients(cur, silver_schema: str, gold_schema: str) -> dict[str, in
                     row_hash = EXCLUDED.row_hash,
                     updated_at = NOW()
                 WHERE {g}.medicine_ingredients.row_hash IS DISTINCT FROM EXCLUDED.row_hash
+                   OR {g}.medicine_ingredients.medicine_id IS DISTINCT FROM EXCLUDED.medicine_id
                 RETURNING (xmax = 0) AS is_inserted
             )
             SELECT
@@ -776,6 +793,8 @@ def _sync_ingredients(cur, silver_schema: str, gold_schema: str) -> dict[str, in
             unit_expr=unit_expr,
             extra_expr=extra_expr,
             pk_expr=pk_expr,
+            med_uuid_sr=med_uuid_sr,
+            med_uuid_m=med_uuid_m,
             s=sql.Identifier(silver_schema),
             g=sql.Identifier(gold_schema),
         )
@@ -803,6 +822,8 @@ def _sync_dict_interaction_child(
     extra_expr = _extra_jsonb_sql(cols, known, "d")
     order_expr = _list_order_expr(cols, "d")
     pk_expr = _uuid_sql(sql.SQL("{pfx} || sr.medicine_id || ':' || sr.interaction_order::text").format(pfx=sql.Literal(f"{uid_prefix}:")))
+    med_uuid_sr = _med_uuid_sql("sr")
+    med_uuid_m = _med_uuid_sql("m")
 
     route_sel = (
         sql.SQL("{r} AS route,").format(r=_col_or_null(cols, "route", alias="d"))
@@ -833,28 +854,30 @@ def _sync_dict_interaction_child(
             src AS (
                 SELECT
                     {pk_expr} AS {pk_col},
+                    {med_uuid_sr} AS medicine_uuid,
                     sr.*,
                     md5(to_jsonb(sr)::text) AS row_hash
                 FROM src_raw sr
             ),
             deleted AS (
                 DELETE FROM {g}.{gtbl} tgt
-                WHERE EXISTS (SELECT 1 FROM {s}.medicines m WHERE m.medicine_id = tgt.medicine_id)
+                WHERE EXISTS (SELECT 1 FROM {s}.medicines m WHERE {med_uuid_m} = tgt.medicine_uuid)
                   AND NOT EXISTS (
-                      SELECT 1 FROM src s WHERE s.medicine_id = tgt.medicine_id AND s.interaction_order = tgt.interaction_order
+                      SELECT 1 FROM src s WHERE s.medicine_uuid = tgt.medicine_uuid AND s.interaction_order = tgt.interaction_order
                   )
                 RETURNING 1
             ),
             upserted AS (
                 INSERT INTO {g}.{gtbl} (
-                    {pk_col}, medicine_id, interaction_order, {pcol}, severity, {route_ins_col}effect, advice,
+                    {pk_col}, medicine_uuid, medicine_id, interaction_order, {pcol}, severity, {route_ins_col}effect, advice,
                     additional_data, row_hash, created_at, updated_at
                 )
                 SELECT
-                    s.{pk_col}, s.medicine_id, s.interaction_order, s.{pcol}, s.severity, {route_sel_col}s.effect, s.advice,
+                    s.{pk_col}, s.medicine_uuid, s.medicine_id, s.interaction_order, s.{pcol}, s.severity, {route_sel_col}s.effect, s.advice,
                     s.additional_data, s.row_hash, NOW(), NOW()
                 FROM src s
-                ON CONFLICT (medicine_id, interaction_order) DO UPDATE SET
+                ON CONFLICT (medicine_uuid, interaction_order) DO UPDATE SET
+                    medicine_id = EXCLUDED.medicine_id,
                     {pcol} = EXCLUDED.{pcol},
                     severity = EXCLUDED.severity,
                     {route_upd}
@@ -864,6 +887,7 @@ def _sync_dict_interaction_child(
                     row_hash = EXCLUDED.row_hash,
                     updated_at = NOW()
                 WHERE {g}.{gtbl}.row_hash IS DISTINCT FROM EXCLUDED.row_hash
+                   OR {g}.{gtbl}.medicine_id IS DISTINCT FROM EXCLUDED.medicine_id
                 RETURNING (xmax = 0) AS is_inserted
             )
             SELECT
@@ -883,6 +907,8 @@ def _sync_dict_interaction_child(
             advice=_col_or_null(cols, "advice", alias="d"),
             extra_expr=extra_expr,
             pk_expr=pk_expr,
+            med_uuid_sr=med_uuid_sr,
+            med_uuid_m=med_uuid_m,
             pk_col=sql.Identifier(pk_col),
             s=sql.Identifier(silver_schema),
             schild=sql.Identifier(silver_child_table),
@@ -1025,6 +1051,8 @@ def _sync_safety_interactions(cur, silver_schema: str, gold_schema: str) -> dict
 
     union_sql = sql.SQL("\nUNION ALL\n").join(parts)
     pk_expr = _uuid_sql(sql.SQL("'safety:' || sr.medicine_id || ':' || sr.interaction_type"))
+    med_uuid_sr = _med_uuid_sql("sr")
+    med_uuid_m = _med_uuid_sql("m")
 
     cur.execute(
         sql.SQL(
@@ -1103,34 +1131,37 @@ def _sync_safety_interactions(cur, silver_schema: str, gold_schema: str) -> dict
             src AS (
                 SELECT
                     {pk_expr} AS interaction_id,
+                    {med_uuid_sr} AS medicine_uuid,
                     sr.*,
                     md5(to_jsonb(sr)::text) AS row_hash
                 FROM dedup sr
             ),
             deleted AS (
                 DELETE FROM {g}.medicine_safety_interactions tgt
-                WHERE EXISTS (SELECT 1 FROM {s}.medicines m WHERE m.medicine_id = tgt.medicine_id)
+                WHERE EXISTS (SELECT 1 FROM {s}.medicines m WHERE {med_uuid_m} = tgt.medicine_uuid)
                   AND NOT EXISTS (
-                      SELECT 1 FROM src s WHERE s.medicine_id = tgt.medicine_id AND s.interaction_type = tgt.interaction_type
+                      SELECT 1 FROM src s WHERE s.medicine_uuid = tgt.medicine_uuid AND s.interaction_type = tgt.interaction_type
                   )
                 RETURNING 1
             ),
             upserted AS (
                 INSERT INTO {g}.medicine_safety_interactions (
-                    interaction_id, medicine_id, interaction_type, status, description, additional_data,
+                    interaction_id, medicine_uuid, medicine_id, interaction_type, status, description, additional_data,
                     row_hash, created_at, updated_at
                 )
                 SELECT
-                    s.interaction_id, s.medicine_id, s.interaction_type, s.status, s.description, s.additional_data,
+                    s.interaction_id, s.medicine_uuid, s.medicine_id, s.interaction_type, s.status, s.description, s.additional_data,
                     s.row_hash, NOW(), NOW()
                 FROM src s
-                ON CONFLICT (medicine_id, interaction_type) DO UPDATE SET
+                ON CONFLICT (medicine_uuid, interaction_type) DO UPDATE SET
+                    medicine_id = EXCLUDED.medicine_id,
                     status = EXCLUDED.status,
                     description = EXCLUDED.description,
                     additional_data = EXCLUDED.additional_data,
                     row_hash = EXCLUDED.row_hash,
                     updated_at = NOW()
                 WHERE {g}.medicine_safety_interactions.row_hash IS DISTINCT FROM EXCLUDED.row_hash
+                   OR {g}.medicine_safety_interactions.medicine_id IS DISTINCT FROM EXCLUDED.medicine_id
                 RETURNING (xmax = 0) AS is_inserted
             )
             SELECT
@@ -1141,6 +1172,8 @@ def _sync_safety_interactions(cur, silver_schema: str, gold_schema: str) -> dict
         ).format(
             union_sql=union_sql,
             pk_expr=pk_expr,
+            med_uuid_sr=med_uuid_sr,
+            med_uuid_m=med_uuid_m,
             s=sql.Identifier(silver_schema),
             g=sql.Identifier(gold_schema),
         )
@@ -1214,6 +1247,8 @@ def _sync_images(cur, silver_schema: str, gold_schema: str) -> dict[str, int]:
 
     union_sql = sql.SQL("\nUNION ALL\n").join(parts)
     pk_expr = _uuid_sql(sql.SQL("'img:' || sr.medicine_id || ':' || sr.image_url"))
+    med_uuid_sr = _med_uuid_sql("sr")
+    med_uuid_m = _med_uuid_sql("m")
 
     cur.execute(
         sql.SQL(
@@ -1247,28 +1282,30 @@ def _sync_images(cur, silver_schema: str, gold_schema: str) -> dict[str, int]:
             src AS (
                 SELECT
                     {pk_expr} AS image_id,
+                    {med_uuid_sr} AS medicine_uuid,
                     sr.*,
                     md5(to_jsonb(sr)::text) AS row_hash
                 FROM ordered sr
             ),
             deleted AS (
                 DELETE FROM {g}.medicine_images tgt
-                WHERE EXISTS (SELECT 1 FROM {s}.medicines m WHERE m.medicine_id = tgt.medicine_id)
+                WHERE EXISTS (SELECT 1 FROM {s}.medicines m WHERE {med_uuid_m} = tgt.medicine_uuid)
                   AND NOT EXISTS (
-                      SELECT 1 FROM src s WHERE s.medicine_id = tgt.medicine_id AND s.image_url = tgt.image_url
+                      SELECT 1 FROM src s WHERE s.medicine_uuid = tgt.medicine_uuid AND s.image_url = tgt.image_url
                   )
                 RETURNING 1
             ),
             upserted AS (
                 INSERT INTO {g}.medicine_images (
-                    image_id, medicine_id, image_url, image_s3_key, image_storage_url, local_image_path,
+                    image_id, medicine_uuid, medicine_id, image_url, image_s3_key, image_storage_url, local_image_path,
                     is_primary, image_order, row_hash, created_at, updated_at
                 )
                 SELECT
-                    s.image_id, s.medicine_id, s.image_url, s.image_s3_key, s.image_storage_url, s.local_image_path,
+                    s.image_id, s.medicine_uuid, s.medicine_id, s.image_url, s.image_s3_key, s.image_storage_url, s.local_image_path,
                     s.is_primary, s.image_order, s.row_hash, NOW(), NOW()
                 FROM src s
-                ON CONFLICT (medicine_id, image_url) DO UPDATE SET
+                ON CONFLICT (medicine_uuid, image_url) DO UPDATE SET
+                    medicine_id = EXCLUDED.medicine_id,
                     image_s3_key = EXCLUDED.image_s3_key,
                     image_storage_url = EXCLUDED.image_storage_url,
                     local_image_path = EXCLUDED.local_image_path,
@@ -1277,6 +1314,7 @@ def _sync_images(cur, silver_schema: str, gold_schema: str) -> dict[str, int]:
                     row_hash = EXCLUDED.row_hash,
                     updated_at = NOW()
                 WHERE {g}.medicine_images.row_hash IS DISTINCT FROM EXCLUDED.row_hash
+                   OR {g}.medicine_images.medicine_id IS DISTINCT FROM EXCLUDED.medicine_id
                 RETURNING (xmax = 0) AS is_inserted
             )
             SELECT
@@ -1287,6 +1325,8 @@ def _sync_images(cur, silver_schema: str, gold_schema: str) -> dict[str, int]:
         ).format(
             union_sql=union_sql,
             pk_expr=pk_expr,
+            med_uuid_sr=med_uuid_sr,
+            med_uuid_m=med_uuid_m,
             s=sql.Identifier(silver_schema),
             g=sql.Identifier(gold_schema),
         )
@@ -1354,6 +1394,8 @@ def _sync_parties(cur, silver_schema: str, gold_schema: str) -> dict[str, int]:
 
     union_sql = sql.SQL("\nUNION ALL\n").join(parts)
     pk_expr = _uuid_sql(sql.SQL("'party:' || sr.medicine_id || ':' || sr.party_role"))
+    med_uuid_sr = _med_uuid_sql("sr")
+    med_uuid_m = _med_uuid_sql("m")
 
     cur.execute(
         sql.SQL(
@@ -1364,28 +1406,30 @@ def _sync_parties(cur, silver_schema: str, gold_schema: str) -> dict[str, int]:
             src AS (
                 SELECT
                     {pk_expr} AS party_id,
+                    {med_uuid_sr} AS medicine_uuid,
                     sr.*,
                     md5(to_jsonb(sr)::text) AS row_hash
                 FROM src_raw sr
             ),
             deleted AS (
                 DELETE FROM {g}.medicine_parties tgt
-                WHERE EXISTS (SELECT 1 FROM {s}.medicines m WHERE m.medicine_id = tgt.medicine_id)
+                WHERE EXISTS (SELECT 1 FROM {s}.medicines m WHERE {med_uuid_m} = tgt.medicine_uuid)
                   AND NOT EXISTS (
-                      SELECT 1 FROM src s WHERE s.medicine_id = tgt.medicine_id AND s.party_role = tgt.party_role
+                      SELECT 1 FROM src s WHERE s.medicine_uuid = tgt.medicine_uuid AND s.party_role = tgt.party_role
                   )
                 RETURNING 1
             ),
             upserted AS (
                 INSERT INTO {g}.medicine_parties (
-                    party_id, medicine_id, party_role, party_name, party_external_id, address, pincode,
+                    party_id, medicine_uuid, medicine_id, party_role, party_name, party_external_id, address, pincode,
                     row_hash, created_at, updated_at
                 )
                 SELECT
-                    s.party_id, s.medicine_id, s.party_role, s.party_name, s.party_external_id, s.address, s.pincode,
+                    s.party_id, s.medicine_uuid, s.medicine_id, s.party_role, s.party_name, s.party_external_id, s.address, s.pincode,
                     s.row_hash, NOW(), NOW()
                 FROM src s
-                ON CONFLICT (medicine_id, party_role) DO UPDATE SET
+                ON CONFLICT (medicine_uuid, party_role) DO UPDATE SET
+                    medicine_id = EXCLUDED.medicine_id,
                     party_name = EXCLUDED.party_name,
                     party_external_id = EXCLUDED.party_external_id,
                     address = EXCLUDED.address,
@@ -1393,6 +1437,7 @@ def _sync_parties(cur, silver_schema: str, gold_schema: str) -> dict[str, int]:
                     row_hash = EXCLUDED.row_hash,
                     updated_at = NOW()
                 WHERE {g}.medicine_parties.row_hash IS DISTINCT FROM EXCLUDED.row_hash
+                   OR {g}.medicine_parties.medicine_id IS DISTINCT FROM EXCLUDED.medicine_id
                 RETURNING (xmax = 0) AS is_inserted
             )
             SELECT
@@ -1403,6 +1448,8 @@ def _sync_parties(cur, silver_schema: str, gold_schema: str) -> dict[str, int]:
         ).format(
             union_sql=union_sql,
             pk_expr=pk_expr,
+            med_uuid_sr=med_uuid_sr,
+            med_uuid_m=med_uuid_m,
             s=sql.Identifier(silver_schema),
             g=sql.Identifier(gold_schema),
         )
@@ -1713,11 +1760,12 @@ def check_gold_child_integrity(
                         ),
                         g_ord AS (
                             SELECT
-                                g.medicine_id,
-                                ROW_NUMBER() OVER (PARTITION BY g.medicine_id ORDER BY g.{gorder}) AS pos,
+                                gm.medicine_id,
+                                ROW_NUMBER() OVER (PARTITION BY gm.medicine_id ORDER BY g.{gorder}) AS pos,
                                 g.{glbl} AS lbl
                             FROM {g}.{gtbl} g
-                            WHERE EXISTS (SELECT 1 FROM {s}.medicines m WHERE m.medicine_id = g.medicine_id)
+                            JOIN {g}.medicines gm ON gm.medicine_uuid = g.medicine_uuid
+                            WHERE EXISTS (SELECT 1 FROM {s}.medicines m WHERE m.medicine_id = gm.medicine_id)
                         )
                         SELECT COUNT(*) AS order_mismatch_cnt
                         FROM s_ord s
@@ -1752,9 +1800,9 @@ def check_gold_child_integrity(
                         """
                         SELECT COUNT(*) AS dup_safety_topics
                         FROM (
-                            SELECT medicine_id, {topic_expr} AS canonical_topic
+                            SELECT medicine_uuid, {topic_expr} AS canonical_topic
                             FROM {g}.medicine_safety_interactions
-                            GROUP BY medicine_id, {topic_expr}
+                            GROUP BY medicine_uuid, {topic_expr}
                             HAVING COUNT(*) > 1
                         ) dup
                         """
@@ -1766,7 +1814,7 @@ def check_gold_child_integrity(
                 dup_topics = int(cur.fetchone()[0])
                 if dup_topics > 0:
                     violations.append(
-                        f"Duplicate canonical (medicine_id, topic) in medicine_safety_interactions: {dup_topics}"
+                        f"Duplicate canonical (medicine_uuid, topic) in medicine_safety_interactions: {dup_topics}"
                     )
 
     return {

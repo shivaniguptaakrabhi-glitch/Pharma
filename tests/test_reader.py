@@ -947,3 +947,30 @@ def test_cli_skips_placeholder_r2_and_honors_no_verify_images(monkeypatch, tmp_p
     assert captured[-1]["s3_image_prefix"] is None
 
 
+def test_pack_unit_normalization_collapses_plurals_and_release_suffixes():
+    from silver.normalize import NormalizedMedicine
+
+    cases = {
+        "tablets": "tablet",
+        "Tablet": "tablet",
+        "tablet dt": "tablet",
+        "tablet sr": "tablet",
+        "tablet md": "tablet",
+        "Tablet pr": "tablet",
+        "tablet er": "tablet",
+        "capsules": "capsule",
+        "Capsule": "capsule",
+        "capsule sr": "capsule",
+        "capsule pr": "capsule",
+        "soft gelatin capsules": "capsule",
+        "suppositories": "suppository",
+        "ml Injection": "ml",
+        "gm Cream": "gm",
+        "Powder for Injection": "powder for injection",
+    }
+    for raw, expected in cases.items():
+        m = NormalizedMedicine.model_validate({"medicine_id": "1mg_unit", "pack_unit": raw})
+        assert m.pack_unit == expected, f"{raw!r} -> {m.pack_unit!r} != {expected!r}"
+
+
+

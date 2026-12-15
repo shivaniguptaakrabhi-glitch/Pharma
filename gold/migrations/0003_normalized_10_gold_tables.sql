@@ -25,8 +25,8 @@ END $$;
 
 -- 1. Core medicines table
 CREATE TABLE IF NOT EXISTS gold.medicines (
-    medicine_id TEXT PRIMARY KEY,
-    medicine_uuid UUID NOT NULL UNIQUE,
+    medicine_uuid UUID PRIMARY KEY,
+    medicine_id TEXT NOT NULL UNIQUE,
     medicine_name TEXT,
     generic_name TEXT,
     brand_name TEXT,
@@ -105,7 +105,8 @@ CREATE INDEX IF NOT EXISTS idx_gold_med_fts
 -- 2. Ingredients
 CREATE TABLE IF NOT EXISTS gold.medicine_ingredients (
     ingredient_id UUID PRIMARY KEY,
-    medicine_id TEXT NOT NULL REFERENCES gold.medicines (medicine_id) ON DELETE CASCADE,
+    medicine_uuid UUID NOT NULL REFERENCES gold.medicines (medicine_uuid) ON DELETE CASCADE,
+    medicine_id TEXT NOT NULL,
     ingredient_order INTEGER NOT NULL,
     ingredient_name TEXT NOT NULL,
     ingredient_slug TEXT,
@@ -116,54 +117,62 @@ CREATE TABLE IF NOT EXISTS gold.medicine_ingredients (
     row_hash TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE (medicine_id, ingredient_order)
+    UNIQUE (medicine_uuid, ingredient_order)
 );
-CREATE INDEX IF NOT EXISTS idx_gold_ing_med ON gold.medicine_ingredients (medicine_id, ingredient_order);
+CREATE INDEX IF NOT EXISTS idx_gold_ing_med ON gold.medicine_ingredients (medicine_uuid, ingredient_order);
+CREATE INDEX IF NOT EXISTS idx_gold_ing_med_id ON gold.medicine_ingredients (medicine_id);
 CREATE INDEX IF NOT EXISTS idx_gold_ing_slug ON gold.medicine_ingredients (ingredient_slug);
 
 -- 3. Uses
 CREATE TABLE IF NOT EXISTS gold.medicine_uses (
     use_id UUID PRIMARY KEY,
-    medicine_id TEXT NOT NULL REFERENCES gold.medicines (medicine_id) ON DELETE CASCADE,
+    medicine_uuid UUID NOT NULL REFERENCES gold.medicines (medicine_uuid) ON DELETE CASCADE,
+    medicine_id TEXT NOT NULL,
     use_order INTEGER NOT NULL,
     use_text TEXT NOT NULL,
     row_hash TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE (medicine_id, use_order)
+    UNIQUE (medicine_uuid, use_order)
 );
-CREATE INDEX IF NOT EXISTS idx_gold_uses_med ON gold.medicine_uses (medicine_id, use_order);
+CREATE INDEX IF NOT EXISTS idx_gold_uses_med ON gold.medicine_uses (medicine_uuid, use_order);
+CREATE INDEX IF NOT EXISTS idx_gold_uses_med_id ON gold.medicine_uses (medicine_id);
 
 -- 4. Warnings and precautions
 CREATE TABLE IF NOT EXISTS gold.medicine_warnings (
     warning_id UUID PRIMARY KEY,
-    medicine_id TEXT NOT NULL REFERENCES gold.medicines (medicine_id) ON DELETE CASCADE,
+    medicine_uuid UUID NOT NULL REFERENCES gold.medicines (medicine_uuid) ON DELETE CASCADE,
+    medicine_id TEXT NOT NULL,
     warning_order INTEGER NOT NULL,
     warning_text TEXT NOT NULL,
     row_hash TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE (medicine_id, warning_order)
+    UNIQUE (medicine_uuid, warning_order)
 );
-CREATE INDEX IF NOT EXISTS idx_gold_warnings_med ON gold.medicine_warnings (medicine_id, warning_order);
+CREATE INDEX IF NOT EXISTS idx_gold_warnings_med ON gold.medicine_warnings (medicine_uuid, warning_order);
+CREATE INDEX IF NOT EXISTS idx_gold_warnings_med_id ON gold.medicine_warnings (medicine_id);
 
 -- 5. Side effects
 CREATE TABLE IF NOT EXISTS gold.medicine_side_effects (
     side_effect_id UUID PRIMARY KEY,
-    medicine_id TEXT NOT NULL REFERENCES gold.medicines (medicine_id) ON DELETE CASCADE,
+    medicine_uuid UUID NOT NULL REFERENCES gold.medicines (medicine_uuid) ON DELETE CASCADE,
+    medicine_id TEXT NOT NULL,
     side_effect_order INTEGER NOT NULL,
     side_effect_text TEXT NOT NULL,
     row_hash TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE (medicine_id, side_effect_order)
+    UNIQUE (medicine_uuid, side_effect_order)
 );
-CREATE INDEX IF NOT EXISTS idx_gold_se_med ON gold.medicine_side_effects (medicine_id, side_effect_order);
+CREATE INDEX IF NOT EXISTS idx_gold_se_med ON gold.medicine_side_effects (medicine_uuid, side_effect_order);
+CREATE INDEX IF NOT EXISTS idx_gold_se_med_id ON gold.medicine_side_effects (medicine_id);
 
 -- 6. Drug-drug interactions
 CREATE TABLE IF NOT EXISTS gold.medicine_drug_interactions (
     drug_interaction_id UUID PRIMARY KEY,
-    medicine_id TEXT NOT NULL REFERENCES gold.medicines (medicine_id) ON DELETE CASCADE,
+    medicine_uuid UUID NOT NULL REFERENCES gold.medicines (medicine_uuid) ON DELETE CASCADE,
+    medicine_id TEXT NOT NULL,
     interaction_order INTEGER NOT NULL,
     drug TEXT NOT NULL,
     severity TEXT,
@@ -174,14 +183,16 @@ CREATE TABLE IF NOT EXISTS gold.medicine_drug_interactions (
     row_hash TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE (medicine_id, interaction_order)
+    UNIQUE (medicine_uuid, interaction_order)
 );
-CREATE INDEX IF NOT EXISTS idx_gold_ddi_med ON gold.medicine_drug_interactions (medicine_id, interaction_order);
+CREATE INDEX IF NOT EXISTS idx_gold_ddi_med ON gold.medicine_drug_interactions (medicine_uuid, interaction_order);
+CREATE INDEX IF NOT EXISTS idx_gold_ddi_med_id ON gold.medicine_drug_interactions (medicine_id);
 
 -- 7. Food interactions
 CREATE TABLE IF NOT EXISTS gold.medicine_food_interactions (
     food_interaction_id UUID PRIMARY KEY,
-    medicine_id TEXT NOT NULL REFERENCES gold.medicines (medicine_id) ON DELETE CASCADE,
+    medicine_uuid UUID NOT NULL REFERENCES gold.medicines (medicine_uuid) ON DELETE CASCADE,
+    medicine_id TEXT NOT NULL,
     interaction_order INTEGER NOT NULL,
     factor TEXT NOT NULL,
     severity TEXT,
@@ -191,14 +202,16 @@ CREATE TABLE IF NOT EXISTS gold.medicine_food_interactions (
     row_hash TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE (medicine_id, interaction_order)
+    UNIQUE (medicine_uuid, interaction_order)
 );
-CREATE INDEX IF NOT EXISTS idx_gold_food_med ON gold.medicine_food_interactions (medicine_id, interaction_order);
+CREATE INDEX IF NOT EXISTS idx_gold_food_med ON gold.medicine_food_interactions (medicine_uuid, interaction_order);
+CREATE INDEX IF NOT EXISTS idx_gold_food_med_id ON gold.medicine_food_interactions (medicine_id);
 
 -- 8. Safety interactions (safety_advise + alcoholInteraction..liverInteraction)
 CREATE TABLE IF NOT EXISTS gold.medicine_safety_interactions (
     interaction_id UUID PRIMARY KEY,
-    medicine_id TEXT NOT NULL REFERENCES gold.medicines (medicine_id) ON DELETE CASCADE,
+    medicine_uuid UUID NOT NULL REFERENCES gold.medicines (medicine_uuid) ON DELETE CASCADE,
+    medicine_id TEXT NOT NULL,
     interaction_type TEXT NOT NULL,
     status TEXT,
     description TEXT,
@@ -206,14 +219,16 @@ CREATE TABLE IF NOT EXISTS gold.medicine_safety_interactions (
     row_hash TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE (medicine_id, interaction_type)
+    UNIQUE (medicine_uuid, interaction_type)
 );
-CREATE INDEX IF NOT EXISTS idx_gold_safety_med ON gold.medicine_safety_interactions (medicine_id, interaction_type);
+CREATE INDEX IF NOT EXISTS idx_gold_safety_med ON gold.medicine_safety_interactions (medicine_uuid, interaction_type);
+CREATE INDEX IF NOT EXISTS idx_gold_safety_med_id ON gold.medicine_safety_interactions (medicine_id);
 
 -- 9. Medicine images (primary + gallery deduplicated)
 CREATE TABLE IF NOT EXISTS gold.medicine_images (
     image_id UUID PRIMARY KEY,
-    medicine_id TEXT NOT NULL REFERENCES gold.medicines (medicine_id) ON DELETE CASCADE,
+    medicine_uuid UUID NOT NULL REFERENCES gold.medicines (medicine_uuid) ON DELETE CASCADE,
+    medicine_id TEXT NOT NULL,
     image_url TEXT NOT NULL,
     image_s3_key TEXT,
     local_image_path TEXT,
@@ -222,14 +237,16 @@ CREATE TABLE IF NOT EXISTS gold.medicine_images (
     row_hash TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE (medicine_id, image_url)
+    UNIQUE (medicine_uuid, image_url)
 );
-CREATE INDEX IF NOT EXISTS idx_gold_images_med ON gold.medicine_images (medicine_id, is_primary DESC, image_order ASC);
+CREATE INDEX IF NOT EXISTS idx_gold_images_med ON gold.medicine_images (medicine_uuid, is_primary DESC, image_order ASC);
+CREATE INDEX IF NOT EXISTS idx_gold_images_med_id ON gold.medicine_images (medicine_id);
 
 -- 10. Medicine parties (manufacturer & marketer roles)
 CREATE TABLE IF NOT EXISTS gold.medicine_parties (
     party_id UUID PRIMARY KEY,
-    medicine_id TEXT NOT NULL REFERENCES gold.medicines (medicine_id) ON DELETE CASCADE,
+    medicine_uuid UUID NOT NULL REFERENCES gold.medicines (medicine_uuid) ON DELETE CASCADE,
+    medicine_id TEXT NOT NULL,
     party_role TEXT NOT NULL CHECK (party_role IN ('manufacturer', 'marketer')),
     party_name TEXT,
     party_external_id TEXT,
@@ -238,9 +255,10 @@ CREATE TABLE IF NOT EXISTS gold.medicine_parties (
     row_hash TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE (medicine_id, party_role)
+    UNIQUE (medicine_uuid, party_role)
 );
-CREATE INDEX IF NOT EXISTS idx_gold_parties_med ON gold.medicine_parties (medicine_id, party_role);
+CREATE INDEX IF NOT EXISTS idx_gold_parties_med ON gold.medicine_parties (medicine_uuid, party_role);
+CREATE INDEX IF NOT EXISTS idx_gold_parties_med_id ON gold.medicine_parties (medicine_id);
 
 -- API compatibility views over normalized tables (no extra storage tables)
 CREATE OR REPLACE VIEW gold.api_medicines AS
@@ -316,14 +334,14 @@ FROM gold.medicines m
 LEFT JOIN LATERAL (
     SELECT mi.image_url, mi.image_s3_key, mi.local_image_path
     FROM gold.medicine_images mi
-    WHERE mi.medicine_id = m.medicine_id
+    WHERE mi.medicine_uuid = m.medicine_uuid
     ORDER BY mi.is_primary DESC, mi.image_order ASC
     LIMIT 1
 ) img ON TRUE
 LEFT JOIN gold.medicine_parties mfr
-    ON mfr.medicine_id = m.medicine_id AND mfr.party_role = 'manufacturer'
+    ON mfr.medicine_uuid = m.medicine_uuid AND mfr.party_role = 'manufacturer'
 LEFT JOIN gold.medicine_parties mkt
-    ON mkt.medicine_id = m.medicine_id AND mkt.party_role = 'marketer'
+    ON mkt.medicine_uuid = m.medicine_uuid AND mkt.party_role = 'marketer'
 LEFT JOIN LATERAL (
     SELECT jsonb_agg(
         jsonb_strip_nulls(jsonb_build_object(
@@ -337,22 +355,22 @@ LEFT JOIN LATERAL (
         ORDER BY i.ingredient_order
     ) AS ingredients
     FROM gold.medicine_ingredients i
-    WHERE i.medicine_id = m.medicine_id
+    WHERE i.medicine_uuid = m.medicine_uuid
 ) ing ON TRUE
 LEFT JOIN LATERAL (
     SELECT jsonb_agg(u2.use_text ORDER BY u2.use_order) AS use_of
     FROM gold.medicine_uses u2
-    WHERE u2.medicine_id = m.medicine_id
+    WHERE u2.medicine_uuid = m.medicine_uuid
 ) u ON TRUE
 LEFT JOIN LATERAL (
     SELECT jsonb_agg(w2.warning_text ORDER BY w2.warning_order) AS warnings_and_precautions
     FROM gold.medicine_warnings w2
-    WHERE w2.medicine_id = m.medicine_id
+    WHERE w2.medicine_uuid = m.medicine_uuid
 ) w ON TRUE
 LEFT JOIN LATERAL (
     SELECT jsonb_agg(se2.side_effect_text ORDER BY se2.side_effect_order) AS common_side_effect
     FROM gold.medicine_side_effects se2
-    WHERE se2.medicine_id = m.medicine_id
+    WHERE se2.medicine_uuid = m.medicine_uuid
 ) se ON TRUE
 LEFT JOIN LATERAL (
     SELECT jsonb_agg(
@@ -367,7 +385,7 @@ LEFT JOIN LATERAL (
         ORDER BY d.interaction_order
     ) AS drug_drug_interactions
     FROM gold.medicine_drug_interactions d
-    WHERE d.medicine_id = m.medicine_id
+    WHERE d.medicine_uuid = m.medicine_uuid
 ) ddi ON TRUE
 LEFT JOIN LATERAL (
     SELECT jsonb_agg(
@@ -381,7 +399,7 @@ LEFT JOIN LATERAL (
         ORDER BY f.interaction_order
     ) AS food_interactions
     FROM gold.medicine_food_interactions f
-    WHERE f.medicine_id = m.medicine_id
+    WHERE f.medicine_uuid = m.medicine_uuid
 ) fi ON TRUE
 LEFT JOIN LATERAL (
     SELECT jsonb_agg(
@@ -394,7 +412,7 @@ LEFT JOIN LATERAL (
         ORDER BY s.interaction_type
     ) AS safety_interactions
     FROM gold.medicine_safety_interactions s
-    WHERE s.medicine_id = m.medicine_id
+    WHERE s.medicine_uuid = m.medicine_uuid
 ) si ON TRUE;
 
 CREATE OR REPLACE VIEW gold.medicine_substitutes AS
@@ -420,12 +438,12 @@ FROM gold.medicines m
 LEFT JOIN LATERAL (
     SELECT mi.image_url
     FROM gold.medicine_images mi
-    WHERE mi.medicine_id = m.medicine_id
+    WHERE mi.medicine_uuid = m.medicine_uuid
     ORDER BY mi.is_primary DESC, mi.image_order ASC
     LIMIT 1
 ) img ON TRUE
 LEFT JOIN gold.medicine_parties mfr
-    ON mfr.medicine_id = m.medicine_id AND mfr.party_role = 'manufacturer'
+    ON mfr.medicine_uuid = m.medicine_uuid AND mfr.party_role = 'manufacturer'
 WHERE m.medicine_type <> 'generic'
   AND m.salt_composition IS NOT NULL
   AND m.salt_composition <> '';

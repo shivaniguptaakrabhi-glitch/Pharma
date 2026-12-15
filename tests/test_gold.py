@@ -65,7 +65,7 @@ class _FakeCursor:
             self._result_one = (1,) if self.state.get("role_exists", True) else None
             return
 
-        if "ON CONFLICT (medicine_id) DO UPDATE" in q_str and ".medicines" in q_str:
+        if "ON CONFLICT (medicine_uuid) DO UPDATE" in q_str and ".medicines" in q_str:
             src = self.state["silver_rows"]
             prev = self.state["gold_rows"]
             inserted = max(0, src - prev)
@@ -225,7 +225,8 @@ def test_migrations_include_exact_10_gold_tables_and_enforce_checksum(tmp_path):
         assert f"CREATE TABLE IF NOT EXISTS gold.{tbl}" in sql_0003
     assert "CREATE OR REPLACE VIEW gold.api_medicines" in sql_0003
     assert "CREATE OR REPLACE VIEW gold.medicine_substitutes" in sql_0003
-    assert "REFERENCES gold.medicines (medicine_id) ON DELETE CASCADE" in sql_0003
+    assert "medicine_uuid UUID PRIMARY KEY" in sql_0003
+    assert "REFERENCES gold.medicines (medicine_uuid) ON DELETE CASCADE" in sql_0003
     assert "additional_data JSONB" in sql_0003
 
     rendered = render_migration_sql(sql_0003, "custom_gold")
@@ -390,6 +391,52 @@ def test_gold_10_tables_live_postgres(dlt_silver_sample20):
         assert r1["children"]["tables"]["medicine_ingredients"]["row_count"] == expected_ings
         assert r1["children"]["tables"]["medicine_parties"]["row_count"] > 0
 
+        # Verify all 10 Gold tables use UUID primary keys and child FKs reference gold.medicines(medicine_uuid)
+        with psycopg.connect(dsn) as conn:
+            with conn.cursor() as cur:
+                pks = dict(
+                    cur.execute(
+                        """
+                        SELECT cl.relname, array_agg(a.attname || ':' || t.typname ORDER BY k.ord)
+                        FROM pg_constraint c
+                        JOIN pg_class cl ON cl.oid = c.conrelid
+                        JOIN pg_namespace n ON n.oid = cl.relnamespace
+                        CROSS JOIN LATERAL unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord)
+                        JOIN pg_attribute a ON a.attrelid = cl.oid AND a.attnum = k.attnum
+                        JOIN pg_type t ON t.oid = a.atttypid
+                        WHERE n.nspname = %s AND c.contype = 'p'
+                        GROUP BY cl.relname
+                        """,
+                        (gold_schema,),
+                    ).fetchall()
+                )
+                assert pks["medicines"] == ["medicine_uuid:uuid"]
+                for child_tbl in GOLD_BUSINESS_TABLES[1:]:
+                    assert len(pks[child_tbl]) == 1 and pks[child_tbl][0].endswith(":uuid"), pks[child_tbl]
+
+                fks = dict(
+                    cur.execute(
+                        """
+                        SELECT cl.relname, array_agg(a.attname || '->' || fcl.relname || '.' || fa.attname)
+                        FROM pg_constraint c
+                        JOIN pg_class cl ON cl.oid = c.conrelid
+                        JOIN pg_namespace n ON n.oid = cl.relnamespace
+                        JOIN pg_class fcl ON fcl.oid = c.confrelid
+                        JOIN pg_attribute a ON a.attrelid = cl.oid AND a.attnum = c.conkey[1]
+                        JOIN pg_attribute fa ON fa.attrelid = fcl.oid AND fa.attnum = c.confkey[1]
+                        WHERE n.nspname = %s AND c.contype = 'f'
+                        GROUP BY cl.relname
+                        """,
+                        (gold_schema,),
+                    ).fetchall()
+                )
+                for child_tbl in GOLD_BUSINESS_TABLES[1:]:
+                    assert fks[child_tbl] == ["medicine_uuid->medicines.medicine_uuid"], (child_tbl, fks)
+                    null_med_ids = cur.execute(
+                        f"SELECT COUNT(*) FROM {gold_schema}.{child_tbl} WHERE medicine_id IS NULL OR medicine_id = ''"
+                    ).fetchone()[0]
+                    assert null_med_ids == 0, f"{child_tbl} missing human-readable medicine_id"
+
         detail = get_medicine_by_id(dsn, sample_id, gold_schema=gold_schema)
         assert detail is not None
         assert detail["medicine_id"] == sample_id
@@ -464,7 +511,9 @@ def test_gold_list_order_matches_dlt_silver_source_order(tmp_path):
                     got_ings = [
                         r[0]
                         for r in cur.execute(
-                            f"SELECT ingredient_name FROM {gold_schema}.medicine_ingredients WHERE medicine_id=%s ORDER BY ingredient_order",
+                            f"SELECT i.ingredient_name FROM {gold_schema}.medicine_ingredients i "
+                            f"JOIN {gold_schema}.medicines m ON m.medicine_uuid = i.medicine_uuid "
+                            f"WHERE m.medicine_id=%s ORDER BY i.ingredient_order",
                             (mid,),
                         ).fetchall()
                     ]
@@ -481,7 +530,9 @@ def test_gold_list_order_matches_dlt_silver_source_order(tmp_path):
                         got = [
                             r[0]
                             for r in cur.execute(
-                                f"SELECT {txt_col} FROM {gold_schema}.{gold_tbl} WHERE medicine_id=%s ORDER BY {ord_col}",
+                                f"SELECT c.{txt_col} FROM {gold_schema}.{gold_tbl} c "
+                                f"JOIN {gold_schema}.medicines m ON m.medicine_uuid = c.medicine_uuid "
+                                f"WHERE m.medicine_id=%s ORDER BY c.{ord_col}",
                                 (mid,),
                             ).fetchall()
                         ]
@@ -491,7 +542,9 @@ def test_gold_list_order_matches_dlt_silver_source_order(tmp_path):
                     got_ddi = [
                         r[0]
                         for r in cur.execute(
-                            f"SELECT drug FROM {gold_schema}.medicine_drug_interactions WHERE medicine_id=%s ORDER BY interaction_order",
+                            f"SELECT d.drug FROM {gold_schema}.medicine_drug_interactions d "
+                            f"JOIN {gold_schema}.medicines m ON m.medicine_uuid = d.medicine_uuid "
+                            f"WHERE m.medicine_id=%s ORDER BY d.interaction_order",
                             (mid,),
                         ).fetchall()
                     ]
@@ -501,7 +554,9 @@ def test_gold_list_order_matches_dlt_silver_source_order(tmp_path):
                     got_fi = [
                         r[0]
                         for r in cur.execute(
-                            f"SELECT factor FROM {gold_schema}.medicine_food_interactions WHERE medicine_id=%s ORDER BY interaction_order",
+                            f"SELECT f.factor FROM {gold_schema}.medicine_food_interactions f "
+                            f"JOIN {gold_schema}.medicines m ON m.medicine_uuid = f.medicine_uuid "
+                            f"WHERE m.medicine_id=%s ORDER BY f.interaction_order",
                             (mid,),
                         ).fetchall()
                     ]
@@ -560,8 +615,10 @@ def test_gold_safety_interactions_single_row_per_topic_preserves_richer_info(tmp
             with conn.cursor() as cur:
                 for r in real_recs:
                     rows = cur.execute(
-                        f"SELECT interaction_type, status, description, additional_data "
-                        f"FROM {gold_schema}.medicine_safety_interactions WHERE medicine_id=%s",
+                        f"SELECT s.interaction_type, s.status, s.description, s.additional_data "
+                        f"FROM {gold_schema}.medicine_safety_interactions s "
+                        f"JOIN {gold_schema}.medicines m ON m.medicine_uuid = s.medicine_uuid "
+                        f"WHERE m.medicine_id=%s",
                         (r["medicine_id"],),
                     ).fetchall()
                     by_topic = {row[0]: row for row in rows}
@@ -572,8 +629,10 @@ def test_gold_safety_interactions_single_row_per_topic_preserves_richer_info(tmp
                     assert lac_row[2] == r["safety_advise"]["Breast feeding"]["description"]
 
                 diff_rows = cur.execute(
-                    f"SELECT interaction_type, status, description, additional_data "
-                    f"FROM {gold_schema}.medicine_safety_interactions WHERE medicine_id=%s AND interaction_type='lactation'",
+                    f"SELECT s.interaction_type, s.status, s.description, s.additional_data "
+                    f"FROM {gold_schema}.medicine_safety_interactions s "
+                    f"JOIN {gold_schema}.medicines m ON m.medicine_uuid = s.medicine_uuid "
+                    f"WHERE m.medicine_id=%s AND s.interaction_type='lactation'",
                     ("1mg_diff_safety",),
                 ).fetchall()
                 assert len(diff_rows) == 1
@@ -585,7 +644,10 @@ def test_gold_safety_interactions_single_row_per_topic_preserves_richer_info(tmp
                 assert "Different lactation description" in blob
 
                 lac_only = cur.execute(
-                    f"SELECT interaction_type, status, description FROM {gold_schema}.medicine_safety_interactions WHERE medicine_id=%s",
+                    f"SELECT s.interaction_type, s.status, s.description "
+                    f"FROM {gold_schema}.medicine_safety_interactions s "
+                    f"JOIN {gold_schema}.medicines m ON m.medicine_uuid = s.medicine_uuid "
+                    f"WHERE m.medicine_id=%s",
                     ("1mg_only_lac",),
                 ).fetchall()
                 assert lac_only == [("lactation", None, "Consult physician while nursing")]
@@ -634,10 +696,10 @@ def test_check_gold_integrity_fails_on_old_bug_data_and_passes_clean(tmp_path):
                 cur.execute(
                     f"""
                     INSERT INTO {gold_schema}.medicine_safety_interactions (
-                        interaction_id, medicine_id, interaction_type, status, description, additional_data, row_hash
+                        interaction_id, medicine_uuid, medicine_id, interaction_type, status, description, additional_data, row_hash
                     )
                     SELECT
-                        md5(interaction_id::text || '_dup')::uuid, medicine_id, 'Kidney', status, description, additional_data, row_hash
+                        md5(interaction_id::text || '_dup')::uuid, medicine_uuid, medicine_id, 'Kidney', status, description, additional_data, row_hash
                     FROM {gold_schema}.medicine_safety_interactions
                     WHERE interaction_type = 'kidney'
                     LIMIT 1
@@ -655,12 +717,12 @@ def test_check_gold_integrity_fails_on_old_bug_data_and_passes_clean(tmp_path):
                 cur.execute(
                     f"""
                     WITH target_med AS (
-                        SELECT medicine_id FROM {gold_schema}.medicine_warnings GROUP BY medicine_id HAVING COUNT(*) >= 2 LIMIT 1
+                        SELECT medicine_uuid FROM {gold_schema}.medicine_warnings GROUP BY medicine_uuid HAVING COUNT(*) >= 2 LIMIT 1
                     ),
                     top2 AS (
                         SELECT w.warning_id, w.warning_text, w.warning_order
                         FROM {gold_schema}.medicine_warnings w
-                        JOIN target_med t ON t.medicine_id = w.medicine_id
+                        JOIN target_med t ON t.medicine_uuid = w.medicine_uuid
                         ORDER BY w.warning_order
                         LIMIT 2
                     ),
@@ -769,7 +831,9 @@ def test_image_storage_url_end_to_end_moto_and_non_verifying_preservation(monkey
             )
             gold_rows = dict(
                 conn.execute(
-                    f"SELECT medicine_id, (image_url, image_s3_key, image_storage_url) FROM {gold_schema}.medicine_images"
+                    f"SELECT m.medicine_id, (mi.image_url, mi.image_s3_key, mi.image_storage_url) "
+                    f"FROM {gold_schema}.medicine_images mi "
+                    f"JOIN {gold_schema}.medicines m ON m.medicine_uuid = mi.medicine_uuid"
                 ).fetchall()
             )
         assert silver_rows["1mg_img_1"] == ("tata-1mg/images/1mg_img_1.jpg", expected_url)
@@ -807,7 +871,8 @@ def test_image_storage_url_end_to_end_moto_and_non_verifying_preservation(monkey
                 f"SELECT mrp, image_s3_key, image_storage_url FROM {silver_schema}.medicines WHERE medicine_id='1mg_img_1'"
             ).fetchone()
             gold_after = conn.execute(
-                f"SELECT image_s3_key, image_storage_url FROM {gold_schema}.medicine_images WHERE medicine_id='1mg_img_1'"
+                f"SELECT mi.image_s3_key, mi.image_storage_url FROM {gold_schema}.medicine_images mi "
+                f"JOIN {gold_schema}.medicines m ON m.medicine_uuid = mi.medicine_uuid WHERE m.medicine_id='1mg_img_1'"
             ).fetchone()
         assert float(silver_after[0]) == 12.5
         assert silver_after[1:] == ("tata-1mg/images/1mg_img_1.jpg", expected_url)

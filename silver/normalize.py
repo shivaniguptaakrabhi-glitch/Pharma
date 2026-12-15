@@ -29,6 +29,12 @@ _PREFIX_RE = re.compile(r"^[A-Za-z]\)\s*")
 _PINCODE_RE = re.compile(r"\b(\d{3}\s?\d{3})\b")
 _WS_RE = re.compile(r"\s+")
 _MEASURE_UNIT_PREFIX_RE = re.compile(r"^(ml|gm|g|mg|mcg|kg|l|iu)\b", re.I)
+_PACK_UNIT_VARIANT_RE = re.compile(
+    r"^(?:"
+    r"(?:soft\s+gelatin\s+)?(?P<softcap>capsules?)"
+    r"|(?P<form>tablets?|capsules?)(?:\s+(?:sr|dt|md|pr|er|cr|xr|dr|mr|ir|dsr))+"
+    r")$"
+)
 _TZ_SUFFIX_RE = re.compile(r"\s*(?:\((IST|UTC)\)|\b(IST|UTC))\s*$", re.I)
 _STRENGTH_SPLIT_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([a-zA-Z%/.\s-]*)\s*$")
 
@@ -37,6 +43,8 @@ PACK_UNIT_ALIASES = {
     "tablet": "tablet",
     "capsules": "capsule",
     "capsule": "capsule",
+    "suppositories": "suppository",
+    "suppository": "suppository",
     "strips": "strip",
     "strip": "strip",
     "bottles": "bottle",
@@ -443,6 +451,10 @@ class NormalizedMedicine(BaseModel):
         m = _MEASURE_UNIT_PREFIX_RE.match(cleaned)
         if m:
             return PACK_UNIT_ALIASES.get(m.group(1), m.group(1))
+        vm = _PACK_UNIT_VARIANT_RE.match(cleaned)
+        if vm:
+            base = vm.group("softcap") or vm.group("form")
+            return PACK_UNIT_ALIASES.get(base, base)
         return cleaned
 
     @field_validator("use_of", "warnings_and_precautions", "common_side_effect", mode="before")

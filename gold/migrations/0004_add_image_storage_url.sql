@@ -78,14 +78,14 @@ FROM gold.medicines m
 LEFT JOIN LATERAL (
     SELECT mi.image_url, mi.image_s3_key, mi.local_image_path, mi.image_storage_url
     FROM gold.medicine_images mi
-    WHERE mi.medicine_id = m.medicine_id
+    WHERE mi.medicine_uuid = m.medicine_uuid
     ORDER BY mi.is_primary DESC, mi.image_order ASC
     LIMIT 1
 ) img ON TRUE
 LEFT JOIN gold.medicine_parties mfr
-    ON mfr.medicine_id = m.medicine_id AND mfr.party_role = 'manufacturer'
+    ON mfr.medicine_uuid = m.medicine_uuid AND mfr.party_role = 'manufacturer'
 LEFT JOIN gold.medicine_parties mkt
-    ON mkt.medicine_id = m.medicine_id AND mkt.party_role = 'marketer'
+    ON mkt.medicine_uuid = m.medicine_uuid AND mkt.party_role = 'marketer'
 LEFT JOIN LATERAL (
     SELECT jsonb_agg(
         jsonb_strip_nulls(jsonb_build_object(
@@ -99,22 +99,22 @@ LEFT JOIN LATERAL (
         ORDER BY i.ingredient_order
     ) AS ingredients
     FROM gold.medicine_ingredients i
-    WHERE i.medicine_id = m.medicine_id
+    WHERE i.medicine_uuid = m.medicine_uuid
 ) ing ON TRUE
 LEFT JOIN LATERAL (
     SELECT jsonb_agg(u2.use_text ORDER BY u2.use_order) AS use_of
     FROM gold.medicine_uses u2
-    WHERE u2.medicine_id = m.medicine_id
+    WHERE u2.medicine_uuid = m.medicine_uuid
 ) u ON TRUE
 LEFT JOIN LATERAL (
     SELECT jsonb_agg(w2.warning_text ORDER BY w2.warning_order) AS warnings_and_precautions
     FROM gold.medicine_warnings w2
-    WHERE w2.medicine_id = m.medicine_id
+    WHERE w2.medicine_uuid = m.medicine_uuid
 ) w ON TRUE
 LEFT JOIN LATERAL (
     SELECT jsonb_agg(se2.side_effect_text ORDER BY se2.side_effect_order) AS common_side_effect
     FROM gold.medicine_side_effects se2
-    WHERE se2.medicine_id = m.medicine_id
+    WHERE se2.medicine_uuid = m.medicine_uuid
 ) se ON TRUE
 LEFT JOIN LATERAL (
     SELECT jsonb_agg(
@@ -129,7 +129,7 @@ LEFT JOIN LATERAL (
         ORDER BY d.interaction_order
     ) AS drug_drug_interactions
     FROM gold.medicine_drug_interactions d
-    WHERE d.medicine_id = m.medicine_id
+    WHERE d.medicine_uuid = m.medicine_uuid
 ) ddi ON TRUE
 LEFT JOIN LATERAL (
     SELECT jsonb_agg(
@@ -143,7 +143,7 @@ LEFT JOIN LATERAL (
         ORDER BY f.interaction_order
     ) AS food_interactions
     FROM gold.medicine_food_interactions f
-    WHERE f.medicine_id = m.medicine_id
+    WHERE f.medicine_uuid = m.medicine_uuid
 ) fi ON TRUE
 LEFT JOIN LATERAL (
     SELECT jsonb_agg(
@@ -156,7 +156,7 @@ LEFT JOIN LATERAL (
         ORDER BY s.interaction_type
     ) AS safety_interactions
     FROM gold.medicine_safety_interactions s
-    WHERE s.medicine_id = m.medicine_id
+    WHERE s.medicine_uuid = m.medicine_uuid
 ) si ON TRUE;
 
 CREATE OR REPLACE VIEW gold.medicine_substitutes AS
@@ -183,12 +183,12 @@ FROM gold.medicines m
 LEFT JOIN LATERAL (
     SELECT mi.image_url, mi.image_storage_url
     FROM gold.medicine_images mi
-    WHERE mi.medicine_id = m.medicine_id
+    WHERE mi.medicine_uuid = m.medicine_uuid
     ORDER BY mi.is_primary DESC, mi.image_order ASC
     LIMIT 1
 ) img ON TRUE
 LEFT JOIN gold.medicine_parties mfr
-    ON mfr.medicine_id = m.medicine_id AND mfr.party_role = 'manufacturer'
+    ON mfr.medicine_uuid = m.medicine_uuid AND mfr.party_role = 'manufacturer'
 WHERE m.medicine_type <> 'generic'
   AND m.salt_composition IS NOT NULL
   AND m.salt_composition <> '';

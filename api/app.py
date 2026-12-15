@@ -68,16 +68,17 @@ def _fetch_medicine_child_rows(
     with psycopg.connect(dsn, row_factory=dict_row) as conn:
         with conn.cursor() as cur:
             cur.execute(
-                sql.SQL("SELECT 1 FROM {g}.medicines WHERE medicine_id = %s").format(
+                sql.SQL("SELECT medicine_uuid FROM {g}.medicines WHERE medicine_id = %s").format(
                     g=sql.Identifier(gold_schema)
                 ),
                 (medicine_id,),
             )
-            if cur.fetchone() is None:
+            med_row = cur.fetchone()
+            if med_row is None:
                 raise HTTPException(status_code=404, detail=f"Medicine '{medicine_id}' not found.")
 
-            params: list[Any] = [medicine_id]
-            where_sql = sql.SQL("WHERE medicine_id = %s")
+            params: list[Any] = [med_row["medicine_uuid"]]
+            where_sql = sql.SQL("WHERE medicine_uuid = %s")
             if extra_filter is not None:
                 where_sql = where_sql + sql.SQL(" AND ") + extra_filter[0]
                 params.append(extra_filter[1])
@@ -227,11 +228,11 @@ def create_app(
                                 MAX(mrp) AS max_mrp,
                                 ROUND(AVG(mrp), 2) AS avg_mrp,
                                 COUNT(*) FILTER (WHERE EXISTS (
-                                    SELECT 1 FROM {g}.medicine_images mi WHERE mi.medicine_id = m.medicine_id
+                                    SELECT 1 FROM {g}.medicine_images mi WHERE mi.medicine_uuid = m.medicine_uuid
                                 )) AS with_image,
                                 COUNT(*) FILTER (WHERE EXISTS (
                                     SELECT 1 FROM {g}.medicine_images mi
-                                    WHERE mi.medicine_id = m.medicine_id AND mi.image_storage_url IS NOT NULL
+                                    WHERE mi.medicine_uuid = m.medicine_uuid AND mi.image_storage_url IS NOT NULL
                                 )) AS with_storage_url
                             FROM {g}.medicines m
                             """
@@ -335,9 +336,7 @@ def create_app(
             raise HTTPException(status_code=404, detail=f"Medicine '{medicine_id}' not found.")
         return row
 
-    # ------------------------------------------------------------------
-    # Per-medicine normalized child tables (9 child tables)
-    # ------------------------------------------------------------------
+   
     @app.get("/medicines/{medicine_id}/ingredients", tags=["medicine-details"])
     def medicine_ingredients(medicine_id: str) -> dict[str, Any]:
         rows = _fetch_medicine_child_rows(
@@ -414,9 +413,7 @@ def create_app(
         )
         return {"medicine_id": medicine_id, "items": rows}
 
-    # ------------------------------------------------------------------
-    # Substitutes, Ingredients, Taxonomy, Parties & Cross-Medicine Discovery
-    # ------------------------------------------------------------------
+    
     @app.get("/substitutes", tags=["discovery"])
     def list_substitutes(
         salt_composition: str | None = Query(default=None, description="Exact salt_composition string."),
@@ -458,7 +455,7 @@ def create_app(
             SELECT
                 ingredient_name,
                 MAX(ingredient_slug) AS ingredient_slug,
-                COUNT(DISTINCT medicine_id) AS medicine_count
+                COUNT(DISTINCT medicine_uuid) AS medicine_count
             FROM {g}.medicine_ingredients
             {where_sql}
             GROUP BY ingredient_name
@@ -483,7 +480,7 @@ def create_app(
                 m.dosage_form, m.mrp, m.price_per_unit, m.availability_status,
                 i.ingredient_name, i.ingredient_strength_raw, i.strength_value, i.strength_unit
             FROM {g}.medicine_ingredients i
-            JOIN {g}.medicines m ON m.medicine_id = i.medicine_id
+            JOIN {g}.medicines m ON m.medicine_uuid = i.medicine_uuid
             WHERE i.ingredient_name ILIKE %s OR COALESCE(i.ingredient_slug, '') ILIKE %s
             ORDER BY m.medicine_name ASC, m.medicine_id ASC
             LIMIT %s OFFSET %s
@@ -542,7 +539,7 @@ def create_app(
                 party_name,
                 MAX(party_external_id) AS party_external_id,
                 MAX(pincode) AS pincode,
-                COUNT(DISTINCT medicine_id) AS medicine_count
+                COUNT(DISTINCT medicine_uuid) AS medicine_count
             FROM {g}.medicine_parties
             WHERE {where_sql}
             GROUP BY party_role, party_name
@@ -571,7 +568,7 @@ def create_app(
                 m.medicine_id, m.medicine_uuid, m.medicine_name, m.salt_composition,
                 m.mrp, m.price_per_unit, p.party_role, p.party_name, p.pincode
             FROM {g}.medicine_parties p
-            JOIN {g}.medicines m ON m.medicine_id = p.medicine_id
+            JOIN {g}.medicines m ON m.medicine_uuid = p.medicine_uuid
             WHERE {where_sql}
             ORDER BY m.medicine_name ASC, m.medicine_id ASC
             LIMIT %s OFFSET %s
@@ -601,7 +598,7 @@ def create_app(
             SELECT
                 m.medicine_id, m.medicine_name, d.drug, d.severity, d.route, d.effect, d.advice
             FROM {g}.medicine_drug_interactions d
-            JOIN {g}.medicines m ON m.medicine_id = d.medicine_id
+            JOIN {g}.medicines m ON m.medicine_uuid = d.medicine_uuid
             {where_sql}
             ORDER BY m.medicine_name ASC, d.interaction_order ASC
             LIMIT %s OFFSET %s
@@ -631,7 +628,7 @@ def create_app(
             SELECT
                 m.medicine_id, m.medicine_name, s.interaction_type, s.status, s.description
             FROM {g}.medicine_safety_interactions s
-            JOIN {g}.medicines m ON m.medicine_id = s.medicine_id
+            JOIN {g}.medicines m ON m.medicine_uuid = s.medicine_uuid
             {where_sql}
             ORDER BY m.medicine_name ASC, s.interaction_type ASC
             LIMIT %s OFFSET %s
