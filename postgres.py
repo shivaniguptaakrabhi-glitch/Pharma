@@ -8,7 +8,6 @@ load_dotenv()
 
 JSON_FILE = os.path.join("output", "1mg_data.json")
 
-
 def read_medicines_safely(file_path):
     """Read one complete JSON medicine record per line."""
 
@@ -41,11 +40,11 @@ def read_medicines_safely(file_path):
 
 def get_connection():
     return psycopg2.connect(
-        host=os.getenv("DB_HOST"),
-        port=os.getenv("DB_PORT"),
-        dbname=os.getenv("DB_NAME"),
-        user=os.getenv("DB_USER"),
-        password=os.getenv("DB_PASSWORD")
+        host=os.getenv("PG_HOST"),
+        port=os.getenv("PG_PORT"),
+        dbname=os.getenv("PG_NAME"),
+        user=os.getenv("PG_USER"),
+        password=os.getenv("PG_PASSWORD")
     )
 
 

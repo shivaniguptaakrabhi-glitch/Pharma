@@ -1,3 +1,13 @@
-output
 drug_urls.txt
+output/
+*.json
+*.jpg
+*.jpeg
+*.png
 .env
+__pycache__/
+*.pyc
+*.log
+drugs.jsonl
+backfill.log
+upload.log

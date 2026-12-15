@@ -45,7 +45,7 @@ def load_pending_urls(input_path: Path, conn: sqlite3.Connection, limit: int | N
     """Load URLs from input_path that have not yet succeeded."""
     done = {
         row[0]
-        for row in conn.execute("SELECT url FROM crawl_status WHERE status = 'ok'")
+        for row in conn.execute("SELECT url FROM crawl_status WHERE status IN('ok', 'not_found')")
     }
     pending: list[str] = []
     with input_path.open("r", encoding="utf-8") as f:
