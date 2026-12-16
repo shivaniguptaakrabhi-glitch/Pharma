@@ -7,7 +7,6 @@ import logging
 from collections import deque
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
-
 import boto3
 from dotenv import load_dotenv
 
