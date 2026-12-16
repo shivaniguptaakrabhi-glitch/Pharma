@@ -211,6 +211,46 @@ def test_normalize_derives_ingredients_from_salt_composition_and_computes_streng
     assert ings[3]["strength_value"] == Decimal("60000")
     assert ings[3]["strength_unit"] == "iu"
     assert "strength_mg" not in ings[3]
+    assert norm["combination_type"] == "Combination"
+    assert norm["generic_name"] == "Aceclofenac, Paracetamol, Clavulanic Acid, Vitamin D3"
+
+
+def test_parse_salt_ingredients_various_formats_in_silver():
+    from silver.normalize import parse_salt_ingredients
+
+    assert parse_salt_ingredients("Amoxicillin (30mg) + Something Else (40mg)") == [
+        {"ingredient_name": "Amoxicillin", "ingredient_strength_raw": "30mg", "ingredient_strength": "30", "ingredient_unit": "mg"},
+        {"ingredient_name": "Something Else", "ingredient_strength_raw": "40mg", "ingredient_strength": "40", "ingredient_unit": "mg"},
+    ]
+    assert parse_salt_ingredients("Aceclofenac 10mg and Paracetamol 5mg") == [
+        {"ingredient_name": "Aceclofenac", "ingredient_strength_raw": "10mg", "ingredient_strength": "10", "ingredient_unit": "mg"},
+        {"ingredient_name": "Paracetamol", "ingredient_strength_raw": "5mg", "ingredient_strength": "5", "ingredient_unit": "mg"},
+    ]
+    assert parse_salt_ingredients("Amoxicillin 30 mg + Something Else 40 mg") == [
+        {"ingredient_name": "Amoxicillin", "ingredient_strength_raw": "30 mg", "ingredient_strength": "30", "ingredient_unit": "mg"},
+        {"ingredient_name": "Something Else", "ingredient_strength_raw": "40 mg", "ingredient_strength": "40", "ingredient_unit": "mg"},
+    ]
+    assert parse_salt_ingredients("Vitamin D3 (60,000 IU)") == [
+        {"ingredient_name": "Vitamin D3", "ingredient_strength_raw": "60,000 IU", "ingredient_strength": "60000", "ingredient_unit": "IU"},
+    ]
+    assert parse_salt_ingredients("Vitamin B1 (Thiamine) (10mg)") == [
+        {"ingredient_name": "Vitamin B1 (Thiamine)", "ingredient_strength_raw": "10mg", "ingredient_strength": "10", "ingredient_unit": "mg"},
+    ]
+    assert parse_salt_ingredients("Amoxicillin (500mg/5ml)") == [
+        {"ingredient_name": "Amoxicillin", "ingredient_strength_raw": "500mg/5ml", "ingredient_strength": "500", "ingredient_unit": "mg/5ml"},
+    ]
+
+    # Also upgrades stale ingredient entries lacking parsed strength
+    enriched = normalize_record(
+        {
+            "medicine_id": "1mg_stale_ing",
+            "medicineName": "Stale Ing Med",
+            "salt_composition": "Aceclofenac (10mg) + Paracetamol (5mg)",
+            "ingredients": [{"ingredient_name": "Aceclofenac"}, {"ingredient_name": "Paracetamol"}],
+        }
+    )
+    assert [i["strength_value"] for i in enriched["ingredients"]] == [Decimal("10"), Decimal("5")]
+    assert [i["strength_unit"] for i in enriched["ingredients"]] == ["mg", "mg"]
 
 
 def test_content_hash_excludes_volatile_extracted_at_and_extraction_version():

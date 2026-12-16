@@ -125,29 +125,3 @@ def test_extract_real_generic_and_otc_fixtures_and_list_handling():
     assert syn_o is not None
     assert syn_o["salt_composition"] == "Zinc, Vitamin C"
     assert [i["ingredient_name"] for i in syn_o["ingredients"]] == ["Zinc", "Vitamin C"]
-
-
-def test_parse_salt_ingredients_various_formats():
-    from bronze.extractor import parse_salt_ingredients
-
-    assert parse_salt_ingredients("Amoxicillin (30mg) + Something Else (40mg)") == [
-        {"ingredient_name": "Amoxicillin", "ingredient_strength_raw": "30mg", "ingredient_strength": "30", "ingredient_unit": "mg"},
-        {"ingredient_name": "Something Else", "ingredient_strength_raw": "40mg", "ingredient_strength": "40", "ingredient_unit": "mg"},
-    ]
-    assert parse_salt_ingredients("Aceclofenac 10mg and Paracetamol 5mg") == [
-        {"ingredient_name": "Aceclofenac", "ingredient_strength_raw": "10mg", "ingredient_strength": "10", "ingredient_unit": "mg"},
-        {"ingredient_name": "Paracetamol", "ingredient_strength_raw": "5mg", "ingredient_strength": "5", "ingredient_unit": "mg"},
-    ]
-    assert parse_salt_ingredients("Amoxicillin 30 mg + Something Else 40 mg") == [
-        {"ingredient_name": "Amoxicillin", "ingredient_strength_raw": "30 mg", "ingredient_strength": "30", "ingredient_unit": "mg"},
-        {"ingredient_name": "Something Else", "ingredient_strength_raw": "40 mg", "ingredient_strength": "40", "ingredient_unit": "mg"},
-    ]
-    assert parse_salt_ingredients("Vitamin D3 (60,000 IU)") == [
-        {"ingredient_name": "Vitamin D3", "ingredient_strength_raw": "60,000 IU", "ingredient_strength": "60000", "ingredient_unit": "IU"},
-    ]
-    assert parse_salt_ingredients("Vitamin B1 (Thiamine) (10mg)") == [
-        {"ingredient_name": "Vitamin B1 (Thiamine)", "ingredient_strength_raw": "10mg", "ingredient_strength": "10", "ingredient_unit": "mg"},
-    ]
-    assert parse_salt_ingredients("Amoxicillin (500mg/5ml)") == [
-        {"ingredient_name": "Amoxicillin", "ingredient_strength_raw": "500mg/5ml", "ingredient_strength": "500", "ingredient_unit": "mg/5ml"},
-    ]
