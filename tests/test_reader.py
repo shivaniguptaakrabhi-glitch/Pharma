@@ -183,6 +183,36 @@ def test_inconsistent_types_missing_fields_and_extra_preservation():
     assert varied["custom_top_level_field"] == {"alpha": 1}
 
 
+def test_normalize_derives_ingredients_from_salt_composition_and_computes_strength_mg():
+    norm = normalize_record(
+        {
+            "medicine_id": "1mg_salt_auto",
+            "medicineName": "Combo Capsule",
+            "salt_composition": "Aceclofenac 10mg and Paracetamol 5mg + Clavulanic Acid 10 gm + Vitamin D3 (60,000 IU)",
+        }
+    )
+    assert norm["salt_composition"] == "Aceclofenac 10mg and Paracetamol 5mg + Clavulanic Acid 10 gm + Vitamin D3 (60,000 IU)"
+    ings = norm["ingredients"]
+    assert [i["ingredient_name"] for i in ings] == ["Aceclofenac", "Paracetamol", "Clavulanic Acid", "Vitamin D3"]
+    assert ings[0]["ingredient_strength_raw"] == "10mg"
+    assert ings[0]["strength_value"] == Decimal("10")
+    assert ings[0]["strength_unit"] == "mg"
+    assert ings[0]["strength_mg"] == Decimal("10")
+
+    assert ings[1]["ingredient_strength_raw"] == "5mg"
+    assert ings[1]["strength_value"] == Decimal("5")
+    assert ings[1]["strength_unit"] == "mg"
+    assert ings[1]["strength_mg"] == Decimal("5")
+
+    assert ings[2]["strength_value"] == Decimal("10")
+    assert ings[2]["strength_unit"] == "g"
+    assert ings[2]["strength_mg"] == Decimal("10000")
+
+    assert ings[3]["strength_value"] == Decimal("60000")
+    assert ings[3]["strength_unit"] == "iu"
+    assert "strength_mg" not in ings[3]
+
+
 def test_content_hash_excludes_volatile_extracted_at_and_extraction_version():
     rec_t1 = normalize_record(
         {

@@ -18,7 +18,7 @@ from urllib.parse import quote
 from dotenv import load_dotenv
 from pydantic import AnyUrl, BaseModel, ConfigDict, HttpUrl, ValidationError, field_validator, model_validator
 
-from bronze.extractor import prune_empty
+from bronze.extractor import parse_salt_ingredients, prune_empty
 from bronze.r2_upload import get_s3_client, list_existing_keys, upload_file_to_s3
 
 load_dotenv()
@@ -36,7 +36,78 @@ _PACK_UNIT_VARIANT_RE = re.compile(
     r")$"
 )
 _TZ_SUFFIX_RE = re.compile(r"\s*(?:\((IST|UTC)\)|\b(IST|UTC))\s*$", re.I)
-_STRENGTH_SPLIT_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([a-zA-Z%/.\s-]*)\s*$")
+_STRENGTH_SPLIT_RE = re.compile(r"^\s*(\d[\d,]*(?:\.\d+)?)\s*(?:([a-zA-Z%µμ][a-zA-Z%µμ0-9/.\s-]*))?\s*$")
+
+STRENGTH_UNIT_ALIASES: dict[str, str] = {
+    "g": "g",
+    "gm": "g",
+    "gms": "g",
+    "gram": "g",
+    "grams": "g",
+    "mg": "mg",
+    "mgs": "mg",
+    "milligram": "mg",
+    "milligrams": "mg",
+    "mcg": "mcg",
+    "mcgs": "mcg",
+    "ug": "mcg",
+    "µg": "mcg",
+    "μg": "mcg",
+    "microgram": "mcg",
+    "micrograms": "mcg",
+    "kg": "kg",
+    "kgs": "kg",
+    "kilogram": "kg",
+    "kilograms": "kg",
+    "iu": "iu",
+    "i.u.": "iu",
+    "i.u": "iu",
+    "au": "au",
+    "a.u.": "au",
+    "ml": "ml",
+    "mls": "ml",
+    "millilitre": "ml",
+    "milliliter": "ml",
+    "l": "l",
+    "ltr": "l",
+    "litre": "l",
+    "liter": "l",
+}
+
+MASS_UNIT_TO_MG: dict[str, Decimal] = {
+    "kg": Decimal("1000000"),
+    "g": Decimal("1000"),
+    "mg": Decimal("1"),
+    "mcg": Decimal("0.001"),
+}
+
+
+def normalize_strength_unit(unit: str | None) -> str | None:
+    """Canonicalize ingredient strength units (e.g. gm -> g, ug -> mcg, gm / 15 ml -> g/15ml)."""
+    if unit is None:
+        return None
+    cleaned = _WS_RE.sub(" ", str(unit)).strip().lower()
+    if not cleaned:
+        return None
+    if cleaned in STRENGTH_UNIT_ALIASES:
+        return STRENGTH_UNIT_ALIASES[cleaned]
+    if "/" in cleaned:
+        num, den = (part.strip() for part in cleaned.split("/", 1))
+        num_norm = STRENGTH_UNIT_ALIASES.get(num, num)
+        den_norm = re.sub(r"^(\d+(?:\.\d+)?)\s+([a-z%µμ]+)$", r"\1\2", den)
+        return f"{num_norm}/{den_norm}"
+    return cleaned
+
+
+def compute_strength_mg(value: Decimal | None, unit: str | None) -> Decimal | None:
+    """Convert mass-unit ingredient strengths (mcg, mg, g, kg) into comparable milligrams."""
+    if value is None:
+        return None
+    canonical_unit = normalize_strength_unit(unit)
+    factor = MASS_UNIT_TO_MG.get(canonical_unit or "")
+    if factor is None:
+        return None
+    return value * factor
 
 PACK_UNIT_ALIASES = {
     "tablets": "tablet",
@@ -164,7 +235,7 @@ def _empty_to_none(v: Any) -> Any:
 
 
 class NormalizedIngredient(BaseModel):
-    """Validated active ingredient entry with split numeric/unit strength + raw preservation."""
+    """Validated active ingredient entry with split numeric/unit strength, mg base value & raw preservation."""
 
     model_config = ConfigDict(extra="allow")
 
@@ -173,6 +244,7 @@ class NormalizedIngredient(BaseModel):
     ingredient_strength_raw: str | None = None
     strength_value: Decimal | None = None
     strength_unit: str | None = None
+    strength_mg: Decimal | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -187,8 +259,7 @@ class NormalizedIngredient(BaseModel):
         if out.get("strength_unit") is not None:
             raw_unit = out.get("strength_unit")
 
-        unit_clean = _WS_RE.sub(" ", str(raw_unit)).strip().lower() if raw_unit is not None else ""
-        unit_clean = unit_clean or None
+        unit_clean = normalize_strength_unit(raw_unit) if raw_unit is not None else None
 
         if raw_strength is not None and not isinstance(raw_strength, bool):
             raw_text = _WS_RE.sub(" ", str(raw_strength)).strip()
@@ -201,8 +272,8 @@ class NormalizedIngredient(BaseModel):
                 else:
                     m = _STRENGTH_SPLIT_RE.fullmatch(raw_text)
                     if m:
-                        out.setdefault("strength_value", Decimal(m.group(1)))
-                        inline_unit = m.group(2).strip().lower()
+                        out.setdefault("strength_value", Decimal(m.group(1).replace(",", "")))
+                        inline_unit = normalize_strength_unit(m.group(2))
                         if inline_unit and not unit_clean:
                             unit_clean = inline_unit
         if unit_clean:
@@ -215,9 +286,13 @@ class NormalizedIngredient(BaseModel):
         return _WS_RE.sub(" ", v).strip()
 
     @model_validator(mode="after")
-    def _set_slug(self) -> "NormalizedIngredient":
+    def _set_slug_and_mg(self) -> "NormalizedIngredient":
         if self.ingredient_name and not self.ingredient_slug:
             self.ingredient_slug = re.sub(r"[^a-z0-9]+", "-", self.ingredient_name.lower()).strip("-")
+        if self.strength_unit is not None:
+            self.strength_unit = normalize_strength_unit(self.strength_unit)
+        if self.strength_mg is None:
+            self.strength_mg = compute_strength_mg(self.strength_value, self.strength_unit)
         return self
 
 
@@ -549,6 +624,10 @@ class NormalizedMedicine(BaseModel):
 
     @model_validator(mode="after")
     def _enrich_fields(self) -> "NormalizedMedicine":
+        if self.salt_composition and not self.ingredients:
+            parsed_ingredients = parse_salt_ingredients(self.salt_composition)
+            if parsed_ingredients:
+                self.ingredients = [NormalizedIngredient.model_validate(item) for item in parsed_ingredients]
         if self.manufacturer_address and not self.manufacturer_pincode:
             m = _PINCODE_RE.search(self.manufacturer_address)
             if m:

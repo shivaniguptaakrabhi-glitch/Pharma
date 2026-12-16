@@ -113,6 +113,7 @@ CREATE TABLE IF NOT EXISTS gold.medicine_ingredients (
     ingredient_strength_raw TEXT,
     strength_value NUMERIC(12, 4),
     strength_unit TEXT,
+    strength_mg NUMERIC(18, 6),
     additional_data JSONB NOT NULL DEFAULT '{}'::jsonb,
     row_hash TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -122,6 +123,8 @@ CREATE TABLE IF NOT EXISTS gold.medicine_ingredients (
 CREATE INDEX IF NOT EXISTS idx_gold_ing_med ON gold.medicine_ingredients (medicine_uuid, ingredient_order);
 CREATE INDEX IF NOT EXISTS idx_gold_ing_med_id ON gold.medicine_ingredients (medicine_id);
 CREATE INDEX IF NOT EXISTS idx_gold_ing_slug ON gold.medicine_ingredients (ingredient_slug);
+CREATE INDEX IF NOT EXISTS idx_gold_ing_name_trgm ON gold.medicine_ingredients USING GIN (ingredient_name gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS idx_gold_ing_strength_mg ON gold.medicine_ingredients (ingredient_slug, strength_mg) WHERE strength_mg IS NOT NULL;
 
 -- 3. Uses
 CREATE TABLE IF NOT EXISTS gold.medicine_uses (
@@ -350,6 +353,7 @@ LEFT JOIN LATERAL (
             'strength_raw', i.ingredient_strength_raw,
             'strength_value', i.strength_value,
             'strength_unit', i.strength_unit,
+            'strength_mg', i.strength_mg,
             'additional_data', NULLIF(i.additional_data, '{}'::jsonb)
         ))
         ORDER BY i.ingredient_order

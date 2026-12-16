@@ -94,6 +94,7 @@ LEFT JOIN LATERAL (
             'strength_raw', i.ingredient_strength_raw,
             'strength_value', i.strength_value,
             'strength_unit', i.strength_unit,
+            'strength_mg', i.strength_mg,
             'additional_data', NULLIF(i.additional_data, '{}'::jsonb)
         ))
         ORDER BY i.ingredient_order

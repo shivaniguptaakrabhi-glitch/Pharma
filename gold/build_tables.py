@@ -688,6 +688,7 @@ def _sync_ingredients(cur, silver_schema: str, gold_schema: str) -> dict[str, in
         "ingredient_strength_raw",
         "strength_value",
         "strength_unit",
+        "strength_mg",
         "ingredient_strength",
         "ingredient_unit",
     }
@@ -718,6 +719,23 @@ def _sync_ingredients(cur, silver_schema: str, gold_schema: str) -> dict[str, in
         if "strength_value" in cols
         else sql.SQL("NULL::numeric(12,4)")
     )
+    if "strength_mg" in cols:
+        mg_expr = sql.SQL("i.strength_mg::numeric(18,6)")
+    elif "strength_value" in cols and unit_candidates:
+        mg_expr = sql.SQL(
+            """
+            CASE LOWER(TRIM(COALESCE({unit_expr}, '')))
+                WHEN 'kg' THEN ({val_expr} * 1000000)::numeric(18,6)
+                WHEN 'g' THEN ({val_expr} * 1000)::numeric(18,6)
+                WHEN 'gm' THEN ({val_expr} * 1000)::numeric(18,6)
+                WHEN 'mg' THEN ({val_expr})::numeric(18,6)
+                WHEN 'mcg' THEN ({val_expr} * 0.001)::numeric(18,6)
+                ELSE NULL::numeric(18,6)
+            END
+            """
+        ).format(unit_expr=unit_expr, val_expr=val_expr)
+    else:
+        mg_expr = sql.SQL("NULL::numeric(18,6)")
     pk_expr = _uuid_sql(sql.SQL("'ing:' || sr.medicine_id || ':' || sr.ingredient_order::text"))
     med_uuid_sr = _med_uuid_sql("sr")
     med_uuid_m = _med_uuid_sql("m")
@@ -734,6 +752,7 @@ def _sync_ingredients(cur, silver_schema: str, gold_schema: str) -> dict[str, in
                     {raw_expr} AS ingredient_strength_raw,
                     {val_expr} AS strength_value,
                     {unit_expr} AS strength_unit,
+                    {mg_expr} AS strength_mg,
                     {extra_expr} AS additional_data
                 FROM {s}.medicines m
                 JOIN {s}.medicines__ingredients i ON i._dlt_parent_id = m._dlt_id
@@ -758,12 +777,12 @@ def _sync_ingredients(cur, silver_schema: str, gold_schema: str) -> dict[str, in
             upserted AS (
                 INSERT INTO {g}.medicine_ingredients (
                     ingredient_id, medicine_uuid, medicine_id, ingredient_order, ingredient_name, ingredient_slug,
-                    ingredient_strength_raw, strength_value, strength_unit, additional_data,
+                    ingredient_strength_raw, strength_value, strength_unit, strength_mg, additional_data,
                     row_hash, created_at, updated_at
                 )
                 SELECT
                     s.ingredient_id, s.medicine_uuid, s.medicine_id, s.ingredient_order, s.ingredient_name, s.ingredient_slug,
-                    s.ingredient_strength_raw, s.strength_value, s.strength_unit, s.additional_data,
+                    s.ingredient_strength_raw, s.strength_value, s.strength_unit, s.strength_mg, s.additional_data,
                     s.row_hash, NOW(), NOW()
                 FROM src s
                 ON CONFLICT (medicine_uuid, ingredient_order) DO UPDATE SET
@@ -773,6 +792,7 @@ def _sync_ingredients(cur, silver_schema: str, gold_schema: str) -> dict[str, in
                     ingredient_strength_raw = EXCLUDED.ingredient_strength_raw,
                     strength_value = EXCLUDED.strength_value,
                     strength_unit = EXCLUDED.strength_unit,
+                    strength_mg = EXCLUDED.strength_mg,
                     additional_data = EXCLUDED.additional_data,
                     row_hash = EXCLUDED.row_hash,
                     updated_at = NOW()
@@ -791,6 +811,7 @@ def _sync_ingredients(cur, silver_schema: str, gold_schema: str) -> dict[str, in
             raw_expr=raw_expr,
             val_expr=val_expr,
             unit_expr=unit_expr,
+            mg_expr=mg_expr,
             extra_expr=extra_expr,
             pk_expr=pk_expr,
             med_uuid_sr=med_uuid_sr,

@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import base64
+from decimal import Decimal
 import json
 from typing import Any
 
 import psycopg
 from psycopg import sql
 from psycopg.rows import dict_row
+
+from silver.normalize import compute_strength_mg, normalize_strength_unit
 
 
 def encode_cursor(medicine_name: str, medicine_id: str) -> str:
@@ -243,6 +246,83 @@ def get_substitutes(
     with psycopg.connect(dsn, row_factory=dict_row) as conn:
         with conn.cursor() as cur:
             cur.execute(stmt, (salt_composition, bounded_limit + 1, bounded_offset))
+            rows = cur.fetchall()
+
+    has_more = len(rows) > bounded_limit
+    return {
+        "items": rows[:bounded_limit],
+        "limit": bounded_limit,
+        "offset": bounded_offset,
+        "has_more": has_more,
+    }
+
+
+def search_medicines_by_ingredient(
+    dsn: str,
+    ingredient_name: str,
+    *,
+    strength: Decimal | None = None,
+    min_strength: Decimal | None = None,
+    max_strength: Decimal | None = None,
+    lt_strength: Decimal | None = None,
+    gt_strength: Decimal | None = None,
+    unit: str | None = None,
+    limit: int = 25,
+    offset: int = 0,
+    gold_schema: str = "gold",
+) -> dict[str, Any]:
+    """Search Gold medicines by individual salt name and unit-aware numeric strength bounds."""
+    bounded_limit = max(1, min(int(limit), 100))
+    bounded_offset = max(0, int(offset))
+    term = ingredient_name.strip()
+
+    filters: list[sql.Composable] = [
+        sql.SQL("(i.ingredient_name ILIKE %s OR COALESCE(i.ingredient_slug, '') ILIKE %s)")
+    ]
+    params: list[Any] = [f"%{term}%", f"%{term}%"]
+
+    norm_unit = normalize_strength_unit(unit) if unit else None
+    mass_factor = compute_strength_mg(Decimal("1"), norm_unit) if norm_unit else None
+    comparisons = [
+        (strength, "="),
+        (min_strength, ">="),
+        (max_strength, "<="),
+        (lt_strength, "<"),
+        (gt_strength, ">"),
+    ]
+    has_numeric = any(val is not None for val, _ in comparisons)
+
+    if has_numeric and mass_factor is not None:
+        for val, op in comparisons:
+            if val is not None:
+                filters.append(sql.SQL("i.strength_mg IS NOT NULL AND i.strength_mg ") + sql.SQL(op) + sql.SQL(" %s"))
+                params.append(val * mass_factor)
+    else:
+        if norm_unit:
+            filters.append(sql.SQL("LOWER(COALESCE(i.strength_unit, '')) = %s"))
+            params.append(norm_unit)
+        for val, op in comparisons:
+            if val is not None:
+                filters.append(sql.SQL("i.strength_value IS NOT NULL AND i.strength_value ") + sql.SQL(op) + sql.SQL(" %s"))
+                params.append(val)
+
+    stmt = sql.SQL(
+        """
+        SELECT DISTINCT
+            m.medicine_id, m.medicine_uuid, m.medicine_name, m.salt_composition,
+            m.dosage_form, m.mrp, m.price_per_unit, m.availability_status,
+            i.ingredient_name, i.ingredient_strength_raw, i.strength_value, i.strength_unit, i.strength_mg
+        FROM {g}.medicine_ingredients i
+        JOIN {g}.medicines m ON m.medicine_uuid = i.medicine_uuid
+        WHERE {where_sql}
+        ORDER BY m.medicine_name ASC, m.medicine_id ASC
+        LIMIT %s OFFSET %s
+        """
+    ).format(g=sql.Identifier(gold_schema), where_sql=sql.SQL(" AND ").join(filters))
+
+    with psycopg.connect(dsn, row_factory=dict_row) as conn:
+        with conn.cursor() as cur:
+            cur.execute(stmt, params + [bounded_limit + 1, bounded_offset])
             rows = cur.fetchall()
 
     has_more = len(rows) > bounded_limit

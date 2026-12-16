@@ -112,6 +112,7 @@ NESTED_HINTS = {
             "ingredient_strength_raw": {"data_type": "text"},
             "strength_value": {"data_type": "decimal", "precision": 12, "scale": 4},
             "strength_unit": {"data_type": "text"},
+            "strength_mg": {"data_type": "decimal", "precision": 18, "scale": 6},
         }
     ),
     "drug_drug_interactions": dlt.mark.make_nested_hints(

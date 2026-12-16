@@ -20,8 +20,16 @@ EXTRACTION_VERSION = "1.0.0"
 
 _TAG_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"\s+")
-_SALT_ITEM_RE = re.compile(r"^\s*(.+?)\s*\(([^()]+)\)\s*$")
-_STRENGTH_UNIT_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([a-zA-Z%µμ/]+(?:\s*/\s*[a-zA-Z0-9]+)?)\s*$")
+_SALT_PAREN_RE = re.compile(r"^\s*(.+?)\s*\(\s*(\d[^()]*)\s*\)\s*$")
+_SALT_TRAILING_RE = re.compile(
+    r"^\s*(.+?)\s+(\d[\d,]*(?:\.\d+)?)\s*"
+    r"([a-zA-Z%µμ][a-zA-Z%µμ0-9]*(?:\s*/\s*\d*\s*[a-zA-Z0-9]+)?(?:\s+(?:w/v|w/w|v/v|million\s+spores|million|billion|spores|cfu))?)\s*$",
+    re.I,
+)
+_STRENGTH_UNIT_RE = re.compile(
+    r"^\s*(\d[\d,]*(?:\.\d+)?)\s*([a-zA-Z%µμ/0-9]+(?:\s*/\s*\d*\s*[a-zA-Z0-9]+)?(?:\s+(?:w/v|w/w|v/v|million\s+spores|million|billion|spores|cfu))?)\s*$",
+    re.I,
+)
 _PACK_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s+(.+?)\s*$")
 _TEMP_DO_NOT_RE = re.compile(r"\bdo\s+not\s+(?:store|keep)\s+(above|below)\s+(\d+(?:\.\d+)?)\s*°?\s*c", re.I)
 _TEMP_BELOW_RE = re.compile(r"below\s+(\d+(?:\.\d+)?)\s*°?\s*c", re.I)
@@ -117,27 +125,95 @@ def parse_embedded_payload(html_text: str) -> tuple[dict[str, Any], dict[str, An
     return state, ld_primary
 
 
+_TOP_LEVEL_SEP_RE = re.compile(r"\s*\+\s*|\s*&\s*|\s+\band\b\s+|(?<!\d),\s*(?!\d)", re.I)
+
+
+def _split_salt_parts(text: str) -> list[str]:
+    """Split combined salt composition strings outside parentheses on '+', '&', 'and', or non-numeric commas."""
+    segments: list[str] = []
+    depth = 0
+    chunk_start = 0
+    # Identify outer-level chunks so regex separators never split inside parenthesized chemical names.
+    top_chunks: list[tuple[bool, str]] = []
+    for idx, ch in enumerate(text):
+        if ch == "(":
+            if depth == 0 and idx > chunk_start:
+                top_chunks.append((False, text[chunk_start:idx]))
+                chunk_start = idx
+            depth += 1
+        elif ch == ")" and depth > 0:
+            depth -= 1
+            if depth == 0:
+                top_chunks.append((True, text[chunk_start : idx + 1]))
+                chunk_start = idx + 1
+    if chunk_start < len(text):
+        top_chunks.append((depth > 0, text[chunk_start:]))
+
+    current = ""
+    for in_parens, piece in top_chunks:
+        if in_parens:
+            current += piece
+            continue
+        subparts = _TOP_LEVEL_SEP_RE.split(piece)
+        current += subparts[0]
+        for nxt in subparts[1:]:
+            if current.strip():
+                segments.append(current.strip())
+            current = nxt
+    if current.strip():
+        segments.append(current.strip())
+    return segments or [text]
+
+
 def parse_salt_ingredients(salt_text: str) -> list[dict[str, Any]]:
-    """Parse 1mg salt strings like 'Fenofibrate (160mg)+ Rosuvastatin (10mg)'."""
+    """Parse combined salt composition strings into individual name/strength/unit/raw dicts.
+
+    Supports '+', '&', 'and', and top-level commas across both parenthesized
+    ('Aceclofenac (10mg) + Paracetamol (5mg)') and unparenthesized
+    ('Aceclofenac 10mg and Paracetamol 5mg') strings.
+    """
     if not salt_text:
         return []
-    parts = [p.strip() for p in re.split(r"\s*\+\s*", salt_text) if p.strip()]
+    text = _WS_RE.sub(" ", str(salt_text)).strip()
+    if not text:
+        return []
+    parts = _split_salt_parts(text)
+
     ingredients: list[dict[str, Any]] = []
     for part in parts:
-        m = _SALT_ITEM_RE.match(part)
-        if m:
-            name = m.group(1).strip()
-            raw_strength = m.group(2).strip()
-            item: dict[str, Any] = {"ingredient_name": name}
+        m_paren = _SALT_PAREN_RE.match(part)
+        if m_paren:
+            name = m_paren.group(1).strip()
+            raw_strength = m_paren.group(2).strip()
+            item: dict[str, Any] = {
+                "ingredient_name": name,
+                "ingredient_strength_raw": raw_strength,
+            }
             sm = _STRENGTH_UNIT_RE.match(raw_strength)
             if sm:
-                item["ingredient_strength"] = sm.group(1)
-                item["ingredient_unit"] = sm.group(2)
+                item["ingredient_strength"] = sm.group(1).replace(",", "")
+                item["ingredient_unit"] = sm.group(2).strip()
             else:
                 item["ingredient_strength"] = raw_strength
             ingredients.append(item)
-        else:
-            ingredients.append({"ingredient_name": part})
+            continue
+
+        m_trail = _SALT_TRAILING_RE.match(part)
+        if m_trail:
+            raw_num = m_trail.group(2)
+            raw_unit = m_trail.group(3).strip()
+            raw_joined = part[m_trail.start(2):].strip()
+            ingredients.append(
+                {
+                    "ingredient_name": m_trail.group(1).strip(),
+                    "ingredient_strength_raw": raw_joined,
+                    "ingredient_strength": raw_num.replace(",", ""),
+                    "ingredient_unit": raw_unit,
+                }
+            )
+            continue
+
+        ingredients.append({"ingredient_name": part})
     return ingredients
 
 

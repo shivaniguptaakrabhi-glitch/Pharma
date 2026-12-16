@@ -198,6 +198,7 @@ def _make_state(silver_rows=10, integrity_row=None, gold_tables=None):
                 "ingredient_strength_raw",
                 "strength_value",
                 "strength_unit",
+                "strength_mg",
                 "cas_number",
             ],
             "medicines__use_of": ["_dlt_id", "_dlt_parent_id", "_dlt_list_idx", "value"],
@@ -881,3 +882,70 @@ def test_image_storage_url_end_to_end_moto_and_non_verifying_preservation(monkey
         with psycopg.connect(dsn) as conn:
             conn.execute(f"DROP SCHEMA IF EXISTS {gold_schema} CASCADE; DROP SCHEMA IF EXISTS {silver_schema} CASCADE;")
             conn.commit()
+
+
+def test_gold_search_medicines_by_ingredient_cross_unit(tmp_path):
+    from decimal import Decimal
+
+    from gold.queries import search_medicines_by_ingredient
+
+    dsn = _live_pg_dsn()
+    if not dsn:
+        pytest.skip("Set TEST_DATABASE_URL or DATABASE_URL for live Postgres tests")
+
+    silver_schema = "test_silver_ing_q"
+    gold_schema = "test_gold_ing_q"
+    recs = [
+        {
+            "medicine_id": "1mg_ing_combo",
+            "medicineName": "Aceclo Para Combo",
+            "salt_composition": "Aceclofenac 10mg and Paracetamol 5mg",
+            "mrp": 35.0,
+        },
+        {
+            "medicine_id": "1mg_ing_2g",
+            "medicineName": "Amox 2gm Powder",
+            "salt_composition": "Amoxicillin 2 gm",
+            "mrp": 95.0,
+        },
+        {
+            "medicine_id": "1mg_ing_15g",
+            "medicineName": "Amox 15g Pack",
+            "salt_composition": "Amoxicillin 15 g",
+            "mrp": 420.0,
+        },
+    ]
+    in_json = tmp_path / "ing_q.json"
+    in_json.write_text(json.dumps(recs), encoding="utf-8")
+
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        conn.execute(f"DROP SCHEMA IF EXISTS {gold_schema} CASCADE; DROP SCHEMA IF EXISTS {silver_schema} CASCADE;")
+
+    try:
+        run_dlt_silver(
+            input_path=in_json,
+            errors_path=tmp_path / "errs.jsonl",
+            dataset_name=silver_schema,
+            pg_dsn=dsn,
+            pipelines_dir=str(tmp_path / "dlt"),
+        )
+        sync_all_gold_tables(dsn, silver_schema=silver_schema, gold_schema=gold_schema, confirm_silver_complete=True)
+
+        aceclo = search_medicines_by_ingredient(
+            dsn, "Aceclofenac", strength=Decimal("10"), unit="mg", gold_schema=gold_schema
+        )["items"]
+        assert [r["medicine_id"] for r in aceclo] == ["1mg_ing_combo"]
+        assert aceclo[0]["salt_composition"] == "Aceclofenac 10mg and Paracetamol 5mg"
+
+        para = search_medicines_by_ingredient(
+            dsn, "Paracetamol", strength=Decimal("5"), unit="mg", gold_schema=gold_schema
+        )["items"]
+        assert [r["medicine_id"] for r in para] == ["1mg_ing_combo"]
+
+        amox_lt_10g = search_medicines_by_ingredient(
+            dsn, "Amoxicillin", lt_strength=Decimal("10"), unit="g", gold_schema=gold_schema
+        )["items"]
+        assert [r["medicine_id"] for r in amox_lt_10g] == ["1mg_ing_2g"]
+    finally:
+        with psycopg.connect(dsn, autocommit=True) as conn:
+            conn.execute(f"DROP SCHEMA IF EXISTS {gold_schema} CASCADE; DROP SCHEMA IF EXISTS {silver_schema} CASCADE;")
