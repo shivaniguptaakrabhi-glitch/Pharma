@@ -18,7 +18,7 @@ from urllib.parse import quote
 from dotenv import load_dotenv
 from pydantic import AnyUrl, BaseModel, ConfigDict, HttpUrl, ValidationError, field_validator, model_validator
 
-from extractor import prune_empty
+from bronze.extractor import prune_empty
 from bronze.r2_upload import get_s3_client, list_existing_keys, upload_file_to_s3
 
 load_dotenv()
@@ -36,7 +36,176 @@ _PACK_UNIT_VARIANT_RE = re.compile(
     r")$"
 )
 _TZ_SUFFIX_RE = re.compile(r"\s*(?:\((IST|UTC)\)|\b(IST|UTC))\s*$", re.I)
-_STRENGTH_SPLIT_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([a-zA-Z%/.\s-]*)\s*$")
+_STRENGTH_SPLIT_RE = re.compile(r"^\s*(\d[\d,]*(?:\.\d+)?)\s*(?:([a-zA-Z%µμ][a-zA-Z%µμ0-9/.\s-]*))?\s*$")
+_SALT_PAREN_RE = re.compile(r"^\s*(.+?)\s*\(\s*(\d[^()]*)\s*\)\s*$")
+_SALT_TRAILING_RE = re.compile(
+    r"^\s*(.+?)\s+(\d[\d,]*(?:\.\d+)?)\s*"
+    r"([a-zA-Z%µμ][a-zA-Z%µμ0-9]*(?:\s*/\s*\d*\s*[a-zA-Z0-9]+)?(?:\s+(?:w/v|w/w|v/v|million\s+spores|million|billion|spores|cfu))?)\s*$",
+    re.I,
+)
+_STRENGTH_UNIT_RE = re.compile(
+    r"^\s*(\d[\d,]*(?:\.\d+)?)\s*([a-zA-Z%µμ/0-9]+(?:\s*/\s*\d*\s*[a-zA-Z0-9]+)?(?:\s+(?:w/v|w/w|v/v|million\s+spores|million|billion|spores|cfu))?)\s*$",
+    re.I,
+)
+_TOP_LEVEL_SEP_RE = re.compile(r"\s*\+\s*|\s*&\s*|\s+\band\b\s+|(?<!\d),\s*(?!\d)", re.I)
+
+
+def _split_salt_parts(text: str) -> list[str]:
+    """Split combined salt composition strings outside parentheses on '+', '&', 'and', or non-numeric commas."""
+    segments: list[str] = []
+    depth = 0
+    chunk_start = 0
+    top_chunks: list[tuple[bool, str]] = []
+    for idx, ch in enumerate(text):
+        if ch == "(":
+            if depth == 0 and idx > chunk_start:
+                top_chunks.append((False, text[chunk_start:idx]))
+                chunk_start = idx
+            depth += 1
+        elif ch == ")" and depth > 0:
+            depth -= 1
+            if depth == 0:
+                top_chunks.append((True, text[chunk_start : idx + 1]))
+                chunk_start = idx + 1
+    if chunk_start < len(text):
+        top_chunks.append((depth > 0, text[chunk_start:]))
+
+    current = ""
+    for in_parens, piece in top_chunks:
+        if in_parens:
+            current += piece
+            continue
+        subparts = _TOP_LEVEL_SEP_RE.split(piece)
+        current += subparts[0]
+        for nxt in subparts[1:]:
+            if current.strip():
+                segments.append(current.strip())
+            current = nxt
+    if current.strip():
+        segments.append(current.strip())
+    return segments or [text]
+
+
+def parse_salt_ingredients(salt_text: str) -> list[dict[str, Any]]:
+    """Parse combined salt composition strings into individual name/strength/unit/raw dicts.
+
+    Runs in Silver normalization so any combined `salt_composition` (whether raw or already
+    staged in R2) decomposes cleanly into individual rows with separate name, number, and unit.
+    """
+    if not salt_text:
+        return []
+    text = _WS_RE.sub(" ", str(salt_text)).strip()
+    if not text:
+        return []
+    parts = _split_salt_parts(text)
+
+    ingredients: list[dict[str, Any]] = []
+    for part in parts:
+        m_paren = _SALT_PAREN_RE.match(part)
+        if m_paren:
+            name = m_paren.group(1).strip()
+            raw_strength = m_paren.group(2).strip()
+            item: dict[str, Any] = {
+                "ingredient_name": name,
+                "ingredient_strength_raw": raw_strength,
+            }
+            sm = _STRENGTH_UNIT_RE.match(raw_strength)
+            if sm:
+                item["ingredient_strength"] = sm.group(1).replace(",", "")
+                item["ingredient_unit"] = sm.group(2).strip()
+            else:
+                item["ingredient_strength"] = raw_strength
+            ingredients.append(item)
+            continue
+
+        m_trail = _SALT_TRAILING_RE.match(part)
+        if m_trail:
+            raw_num = m_trail.group(2)
+            raw_unit = m_trail.group(3).strip()
+            raw_joined = part[m_trail.start(2):].strip()
+            ingredients.append(
+                {
+                    "ingredient_name": m_trail.group(1).strip(),
+                    "ingredient_strength_raw": raw_joined,
+                    "ingredient_strength": raw_num.replace(",", ""),
+                    "ingredient_unit": raw_unit,
+                }
+            )
+            continue
+
+        ingredients.append({"ingredient_name": part})
+    return ingredients
+
+STRENGTH_UNIT_ALIASES: dict[str, str] = {
+    "g": "g",
+    "gm": "g",
+    "gms": "g",
+    "gram": "g",
+    "grams": "g",
+    "mg": "mg",
+    "mgs": "mg",
+    "milligram": "mg",
+    "milligrams": "mg",
+    "mcg": "mcg",
+    "mcgs": "mcg",
+    "ug": "mcg",
+    "µg": "mcg",
+    "μg": "mcg",
+    "microgram": "mcg",
+    "micrograms": "mcg",
+    "kg": "kg",
+    "kgs": "kg",
+    "kilogram": "kg",
+    "kilograms": "kg",
+    "iu": "iu",
+    "i.u.": "iu",
+    "i.u": "iu",
+    "au": "au",
+    "a.u.": "au",
+    "ml": "ml",
+    "mls": "ml",
+    "millilitre": "ml",
+    "milliliter": "ml",
+    "l": "l",
+    "ltr": "l",
+    "litre": "l",
+    "liter": "l",
+}
+
+MASS_UNIT_TO_MG: dict[str, Decimal] = {
+    "kg": Decimal("1000000"),
+    "g": Decimal("1000"),
+    "mg": Decimal("1"),
+    "mcg": Decimal("0.001"),
+}
+
+
+def normalize_strength_unit(unit: str | None) -> str | None:
+    """Canonicalize ingredient strength units (e.g. gm -> g, ug -> mcg, gm / 15 ml -> g/15ml)."""
+    if unit is None:
+        return None
+    cleaned = _WS_RE.sub(" ", str(unit)).strip().lower()
+    if not cleaned:
+        return None
+    if cleaned in STRENGTH_UNIT_ALIASES:
+        return STRENGTH_UNIT_ALIASES[cleaned]
+    if "/" in cleaned:
+        num, den = (part.strip() for part in cleaned.split("/", 1))
+        num_norm = STRENGTH_UNIT_ALIASES.get(num, num)
+        den_norm = re.sub(r"^(\d+(?:\.\d+)?)\s+([a-z%µμ]+)$", r"\1\2", den)
+        return f"{num_norm}/{den_norm}"
+    return cleaned
+
+
+def compute_strength_mg(value: Decimal | None, unit: str | None) -> Decimal | None:
+    """Convert mass-unit ingredient strengths (mcg, mg, g, kg) into comparable milligrams."""
+    if value is None:
+        return None
+    canonical_unit = normalize_strength_unit(unit)
+    factor = MASS_UNIT_TO_MG.get(canonical_unit or "")
+    if factor is None:
+        return None
+    return value * factor
 
 PACK_UNIT_ALIASES = {
     "tablets": "tablet",
@@ -164,7 +333,7 @@ def _empty_to_none(v: Any) -> Any:
 
 
 class NormalizedIngredient(BaseModel):
-    """Validated active ingredient entry with split numeric/unit strength + raw preservation."""
+    """Validated active ingredient entry with split numeric/unit strength, mg base value & raw preservation."""
 
     model_config = ConfigDict(extra="allow")
 
@@ -173,6 +342,7 @@ class NormalizedIngredient(BaseModel):
     ingredient_strength_raw: str | None = None
     strength_value: Decimal | None = None
     strength_unit: str | None = None
+    strength_mg: Decimal | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -186,9 +356,15 @@ class NormalizedIngredient(BaseModel):
         raw_unit = out.pop("ingredient_unit", None)
         if out.get("strength_unit") is not None:
             raw_unit = out.get("strength_unit")
+        if raw_strength is None and out.get("strength_value") is None and isinstance(out.get("ingredient_name"), str):
+            inline_parsed = parse_salt_ingredients(out["ingredient_name"])
+            if len(inline_parsed) == 1 and inline_parsed[0].get("ingredient_strength"):
+                out["ingredient_name"] = inline_parsed[0]["ingredient_name"]
+                raw_strength = inline_parsed[0].get("ingredient_strength_raw") or inline_parsed[0].get("ingredient_strength")
+                if raw_unit is None:
+                    raw_unit = inline_parsed[0].get("ingredient_unit")
 
-        unit_clean = _WS_RE.sub(" ", str(raw_unit)).strip().lower() if raw_unit is not None else ""
-        unit_clean = unit_clean or None
+        unit_clean = normalize_strength_unit(raw_unit) if raw_unit is not None else None
 
         if raw_strength is not None and not isinstance(raw_strength, bool):
             raw_text = _WS_RE.sub(" ", str(raw_strength)).strip()
@@ -201,8 +377,8 @@ class NormalizedIngredient(BaseModel):
                 else:
                     m = _STRENGTH_SPLIT_RE.fullmatch(raw_text)
                     if m:
-                        out.setdefault("strength_value", Decimal(m.group(1)))
-                        inline_unit = m.group(2).strip().lower()
+                        out.setdefault("strength_value", Decimal(m.group(1).replace(",", "")))
+                        inline_unit = normalize_strength_unit(m.group(2))
                         if inline_unit and not unit_clean:
                             unit_clean = inline_unit
         if unit_clean:
@@ -215,9 +391,13 @@ class NormalizedIngredient(BaseModel):
         return _WS_RE.sub(" ", v).strip()
 
     @model_validator(mode="after")
-    def _set_slug(self) -> "NormalizedIngredient":
+    def _set_slug_and_mg(self) -> "NormalizedIngredient":
         if self.ingredient_name and not self.ingredient_slug:
             self.ingredient_slug = re.sub(r"[^a-z0-9]+", "-", self.ingredient_name.lower()).strip("-")
+        if self.strength_unit is not None:
+            self.strength_unit = normalize_strength_unit(self.strength_unit)
+        if self.strength_mg is None:
+            self.strength_mg = compute_strength_mg(self.strength_value, self.strength_unit)
         return self
 
 
@@ -549,6 +729,33 @@ class NormalizedMedicine(BaseModel):
 
     @model_validator(mode="after")
     def _enrich_fields(self) -> "NormalizedMedicine":
+        needs_salt_split = self.salt_composition and (
+            not self.ingredients
+            or all(i.strength_value is None and i.ingredient_strength_raw is None for i in self.ingredients)
+        )
+        if needs_salt_split and self.salt_composition:
+            parsed_ingredients = parse_salt_ingredients(self.salt_composition)
+            if parsed_ingredients and (
+                not self.ingredients
+                or any(p.get("ingredient_strength") for p in parsed_ingredients)
+            ):
+                self.ingredients = [NormalizedIngredient.model_validate(item) for item in parsed_ingredients]
+
+        if self.ingredients:
+            if not self.generic_name:
+                self.generic_name = ", ".join(i.ingredient_name for i in self.ingredients if i.ingredient_name) or None
+            if not self.combination_type:
+                self.combination_type = "Combination" if len(self.ingredients) > 1 else "Single"
+            if not self.strength:
+                parts = [
+                    i.ingredient_strength_raw
+                    or (f"{i.strength_value}{i.strength_unit or ''}".strip() if i.strength_value is not None else "")
+                    for i in self.ingredients
+                ]
+                strength_text = " + ".join(p for p in parts if p)
+                if strength_text:
+                    self.strength = strength_text
+
         if self.manufacturer_address and not self.manufacturer_pincode:
             m = _PINCODE_RE.search(self.manufacturer_address)
             if m:

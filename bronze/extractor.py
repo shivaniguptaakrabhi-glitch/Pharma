@@ -1,4 +1,4 @@
-"""Extract Tata  medicine/generic/OTC data mapped to the target schema.
+"""Extract Tata 1mg medicine/generic/OTC data mapped to the target schema.
 
 Only extracts data actually present in Tata 1mg HTML (``window.__INITIAL_STATE__``
 and ``application/ld+json``). Missing or empty fields are omitted completely.
@@ -20,9 +20,8 @@ EXTRACTION_VERSION = "1.0.0"
 
 _TAG_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"\s+")
-_SALT_ITEM_RE = re.compile(r"^\s*(.+?)\s*\(([^()]+)\)\s*$")
-_STRENGTH_UNIT_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([a-zA-Z%µμ/]+(?:\s*/\s*[a-zA-Z0-9]+)?)\s*$")
 _PACK_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s+(.+?)\s*$")
+_TEMP_DO_NOT_RE = re.compile(r"\bdo\s+not\s+(?:store|keep)\s+(above|below)\s+(\d+(?:\.\d+)?)\s*°?\s*c", re.I)
 _TEMP_BELOW_RE = re.compile(r"below\s+(\d+(?:\.\d+)?)\s*°?\s*c", re.I)
 _TEMP_ABOVE_RE = re.compile(r"above\s+(\d+(?:\.\d+)?)\s*°?\s*c", re.I)
 _TEMP_RANGE_RE = re.compile(r"(?:between\s+)?(\d+(?:\.\d+)?)\s*°?\s*c?\s*(?:to|and|-|–)\s*(\d+(?:\.\d+)?)\s*°?\s*c", re.I)
@@ -116,30 +115,6 @@ def parse_embedded_payload(html_text: str) -> tuple[dict[str, Any], dict[str, An
     return state, ld_primary
 
 
-def parse_salt_ingredients(salt_text: str) -> list[dict[str, Any]]:
-    """Parse 1mg salt strings like 'Fenofibrate (160mg)+ Rosuvastatin (10mg)'."""
-    if not salt_text:
-        return []
-    parts = [p.strip() for p in re.split(r"\s*\+\s*", salt_text) if p.strip()]
-    ingredients: list[dict[str, Any]] = []
-    for part in parts:
-        m = _SALT_ITEM_RE.match(part)
-        if m:
-            name = m.group(1).strip()
-            raw_strength = m.group(2).strip()
-            item: dict[str, Any] = {"ingredient_name": name}
-            sm = _STRENGTH_UNIT_RE.match(raw_strength)
-            if sm:
-                item["ingredient_strength"] = sm.group(1)
-                item["ingredient_unit"] = sm.group(2)
-            else:
-                item["ingredient_strength"] = raw_strength
-            ingredients.append(item)
-        else:
-            ingredients.append({"ingredient_name": part})
-    return ingredients
-
-
 def parse_pack(pack_text: str) -> tuple[float | int | None, str | None]:
     """Parse pack size strings like '10 tablets' or '100 ml'."""
     if not pack_text:
@@ -162,11 +137,19 @@ def parse_storage_flags(storage_text: str) -> dict[str, Any]:
         out["storage_temperature_min"] = float(m_range.group(1))
         out["storage_temperature_max"] = float(m_range.group(2))
     else:
-        m_below = _TEMP_BELOW_RE.search(storage_text)
-        if m_below:
+        remaining = storage_text
+        for m_neg in _TEMP_DO_NOT_RE.finditer(storage_text):
+            direction, val = m_neg.group(1).lower(), float(m_neg.group(2))
+            if direction == "above":
+                out["storage_temperature_max"] = val
+            else:
+                out["storage_temperature_min"] = val
+        remaining = _TEMP_DO_NOT_RE.sub(" ", remaining)
+        m_below = _TEMP_BELOW_RE.search(remaining)
+        if m_below and "storage_temperature_max" not in out:
             out["storage_temperature_max"] = float(m_below.group(1))
-        m_above = _TEMP_ABOVE_RE.search(storage_text)
-        if m_above:
+        m_above = _TEMP_ABOVE_RE.search(remaining)
+        if m_above and "storage_temperature_min" not in out:
             out["storage_temperature_min"] = float(m_above.group(1))
 
     low = storage_text.lower()
@@ -254,6 +237,47 @@ def _extract_mrp(dynamic_data: dict[str, Any], ld: dict[str, Any]) -> tuple[floa
     return None, currency
 
 
+_COUNTRY_ORIGIN_RE = re.compile(r"country\s+of\s+origin\s*:\s*([^\r\n]+)", re.I)
+
+
+def _extract_heading_subsection(html_text: str | None, keyword: str) -> str | None:
+    """Extract paragraph/text content directly following a matching HTML subheading."""
+    if not html_text or not isinstance(html_text, str):
+        return None
+    soup = BeautifulSoup(html_text, "html.parser")
+    heading_tags = {"h1", "h2", "h3", "h4", "h5", "h6"}
+    for h in soup.find_all(heading_tags):
+        if keyword in h.get_text(" ", strip=True).lower():
+            parts: list[str] = []
+            for sib in h.next_siblings:
+                name = getattr(sib, "name", None)
+                if name in heading_tags:
+                    break
+                text = sib.get_text(" ", strip=True) if hasattr(sib, "get_text") else str(sib).strip()
+                if text:
+                    parts.append(text)
+            cleaned = _WS_RE.sub(" ", " ".join(parts)).strip()
+            return cleaned or None
+    return None
+
+
+def _extract_country_of_origin(footnotes_data: Any) -> str | None:
+    """Extract Country of origin from dynamicData.footnotesData Vendor Details entries."""
+    if not isinstance(footnotes_data, dict):
+        return None
+    for entry in footnotes_data.get("footnoteData") or []:
+        if not isinstance(entry, dict):
+            continue
+        display_html = entry.get("displayText") or ""
+        text_lines = html.unescape(_TAG_RE.sub(" ", re.sub(r"<br\s*/?>", "\n", str(display_html), flags=re.I)))
+        match = _COUNTRY_ORIGIN_RE.search(text_lines)
+        if match:
+            val = _WS_RE.sub(" ", match.group(1)).strip()
+            if val:
+                return val
+    return None
+
+
 def _extract_drug_record(url: str, state: dict[str, Any], ld: dict[str, Any]) -> dict[str, Any]:
     dp = state.get("drugPageReducer") or {}
     st = dp.get("staticData") or {}
@@ -277,7 +301,6 @@ def _extract_drug_record(url: str, state: dict[str, Any], ld: dict[str, Any]) ->
     salt_comp = clean_text(((sku.get("summary") or {}).get("salt_composition") or {}).get("display_text"))
     if not salt_comp:
         salt_comp = clean_text(gen_attrs.get("Contains"))
-    ingredients = parse_salt_ingredients(salt_comp)
 
     rx_status = (ld.get("prescriptionStatus") or "").lower()
     rx_type = (mixpanel.get("rx_otc_type") or "").lower()
@@ -363,13 +386,18 @@ def _extract_drug_record(url: str, state: dict[str, Any], ld: dict[str, Any]) ->
     if not food_interactions and ld.get("foodWarning"):
         food_interactions = [{"factor": "Food", "advice": clean_text(ld.get("foodWarning"))}]
 
-    # Missed dose from FAQs if present
+    # Missed dose & Overdose from FAQ / Dosage HTML subsections
+    dosage_html = (st.get("dosage") or {}).get("content")
     if_miss = None
     for q in (st.get("faq") or {}).get("questionsData") or []:
         if isinstance(q, dict) and "miss" in (q.get("question") or "").lower():
             if_miss = clean_text(q.get("answer"))
             if if_miss:
                 break
+    if not if_miss:
+        if_miss = _extract_heading_subsection(dosage_html, "missed dose")
+    overdose_information = _extract_heading_subsection(dosage_html, "overdose")
+    country_of_origin = _extract_country_of_origin(dy.get("footnotesData"))
 
     storage_text = clean_text(((sku.get("storage_condition") or {}).get("display_text")) or gen_attrs.get("Storage"))
     storage_flags = parse_storage_flags(storage_text)
@@ -396,25 +424,17 @@ def _extract_drug_record(url: str, state: dict[str, Any], ld: dict[str, Any]) ->
     record: dict[str, Any] = {
         "medicine_id": f"1mg_drug_{sku_id}" if sku_id else None,
         "medicineName": sku.get("name") or (st.get("pageTitleData") or {}).get("header") or ld.get("name"),
-        "generic_name": ld.get("activeIngredient") or (", ".join(i["ingredient_name"] for i in ingredients) if ingredients else None),
+        "generic_name": ld.get("activeIngredient"),
         "brand_name": ld.get("proprietaryName") or sku.get("name"),
         "medicine_type": mixpanel.get("rx_otc_type") or "drug",
         "dosage_form": ld.get("dosageForm"),
-        "strength": " + ".join(
-            f"{i.get('ingredient_strength', '')}{i.get('ingredient_unit', '')}".strip()
-            for i in ingredients
-            if i.get("ingredient_strength")
-        )
-        or None,
         "route_of_administration": ld.get("administrationRoute"),
         "salt_composition": salt_comp,
-        "combination_type": ("Combination" if len(ingredients) > 1 else "Single") if ingredients else None,
         "prescription_required": prescription_required,
         "therapeutic_class": sku.get("therapeutic_class") or fact_attrs.get("Therapeutic Class"),
         "drug_category": " > ".join(categories) if categories else None,
         "dosage_unit": ld.get("drugUnit"),
         "habit_forming": habit_forming,
-        "ingredients": ingredients,
         "use_of": clean_list_items((st.get("productUses") or {}).get("content")),
         "introduction": clean_text((st.get("productIntroduction") or {}).get("content"))
         or clean_text((st.get("shortIntroduction") or {}).get("content"))
@@ -424,6 +444,7 @@ def _extract_drug_record(url: str, state: dict[str, Any], ld: dict[str, Any]) ->
         "mechanism_of_action": clean_text((st.get("howWorks") or {}).get("content")) or clean_text(ld.get("mechanismOfAction")),
         "how_to_use": clean_text((st.get("howToUse") or {}).get("content")),
         "if_miss": if_miss,
+        "overdose_information": overdose_information,
         "fact_box": fact_attrs,
         "warnings_and_precautions": clean_list_items((st.get("quickTips") or {}).get("content")),
         "safety_advise": safety_map,
@@ -446,6 +467,7 @@ def _extract_drug_record(url: str, state: dict[str, Any], ld: dict[str, Any]) ->
         "manufacturer_address": mfr.get("address") or mkt.get("address"),
         "marketer_name": mkt.get("name") or gen_attrs.get("Marketer"),
         "marketer_address": mkt.get("address"),
+        "country_of_origin": country_of_origin,
         "mrp": mrp,
         "price_currency": currency if mrp is not None else None,
         "price_per_unit": price_per_unit,
@@ -481,8 +503,13 @@ def _extract_otc_record(url: str, state: dict[str, Any], ld: dict[str, Any]) -> 
     storage_flags = parse_storage_flags(storage_text)
 
     key_ing_raw = sku.get("key_ingredients")
-    key_ing_text = clean_text(key_ing_raw.get("display_text") if isinstance(key_ing_raw, dict) else key_ing_raw)
-    key_ing_list = clean_list_items(key_ing_raw.get("display_text") if isinstance(key_ing_raw, dict) else key_ing_raw)
+    key_ing_src = (
+        key_ing_raw.get("display_text") or key_ing_raw.get("content")
+        if isinstance(key_ing_raw, dict)
+        else key_ing_raw
+    )
+    key_ing_list = clean_list_items(key_ing_src)
+    key_ing_text = ", ".join(key_ing_list) if key_ing_list else clean_text(key_ing_src)
 
     def _sku_field(key: str) -> str:
         val = sku.get(key)
@@ -558,6 +585,29 @@ def _extract_generic_record(url: str, state: dict[str, Any]) -> dict[str, Any]:
             return clean_text(val.get("displayText") or val.get("content"))
         return clean_text(val)
 
+    def _comp_list(key: str) -> list[str]:
+        val = comp.get(key)
+        items: list[str] = []
+        if isinstance(val, dict):
+            html_or_txt = val.get("displayText") or val.get("content")
+            if html_or_txt:
+                items.extend(clean_list_items(html_or_txt))
+            if not items and isinstance(val.get("values"), list):
+                for entry in val["values"]:
+                    if isinstance(entry, dict):
+                        nested = entry.get("values")
+                        if isinstance(nested, list) and nested:
+                            items.extend(clean_text(str(x)) for x in nested if clean_text(str(x)))
+                        else:
+                            items.extend(clean_list_items(entry.get("displayText") or entry.get("content")))
+                    elif isinstance(entry, str):
+                        items.extend(clean_list_items(entry))
+        elif isinstance(val, list):
+            items.extend(clean_text(str(x)) for x in val if clean_text(str(x)))
+        else:
+            items.extend(clean_list_items(val))
+        return list(dict.fromkeys(i for i in items if i))
+
     author_data = gp.get("authorData") or {}
     raw_last_updated = author_data.get("lastUpdated")
     last_updated = (
@@ -565,16 +615,19 @@ def _extract_generic_record(url: str, state: dict[str, Any]) -> dict[str, Any]:
         if isinstance(raw_last_updated, dict)
         else raw_last_updated
     )
+    warnings_list = _comp_list("precautions") or list(
+        dict.fromkeys(clean_list_items((gp.get("expertAdvice") or {}).get("displayText")))
+    )
     record: dict[str, Any] = {
         "medicine_id": f"1mg_generic_{salt_id}" if salt_id else None,
         "medicineName": name,
         "generic_name": name,
         "medicine_type": "generic",
         "salt_composition": name,
-        "use_of": _comp_text("uses"),
+        "use_of": _comp_list("uses"),
         "mechanism_of_action": _comp_text("mechanismOfAction"),
-        "common_side_effect": _comp_text("sideEffects"),
-        "warnings_and_precautions": _comp_text("precautions") or clean_text((gp.get("expertAdvice") or {}).get("displayText")),
+        "common_side_effect": _comp_list("sideEffects"),
+        "warnings_and_precautions": warnings_list,
         "if_miss": _comp_text("missedDose"),
         "source_name": "Tata 1mg",
         "source_url": url,
@@ -601,14 +654,18 @@ def extract_1mg_record(url: str, html_text: str) -> dict[str, Any] | None:
     else:
         return None
 
-    now_iso = datetime.now(timezone.utc).isoformat()
-    raw["extracted_at"] = now_iso
     raw["extraction_version"] = EXTRACTION_VERSION
 
     pruned = prune_empty(raw)
     if not pruned or not pruned.get("medicineName"):
         return None
 
-    digest = hashlib.sha256(json.dumps(pruned, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+    hash_payload = {
+        k: v
+        for k, v in pruned.items()
+        if k not in ("extracted_at", "extraction_version", "content_hash")
+    }
+    digest = hashlib.sha256(json.dumps(hash_payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+    pruned["extracted_at"] = datetime.now(timezone.utc).isoformat()
     pruned["content_hash"] = digest
     return pruned

@@ -1,13 +1,66 @@
-drug_urls.txt
-output/
-*.json
-*.jpg
-*.jpeg
-*.png
-.env
+# Python
 __pycache__/
-*.pyc
+*.py[cod]
+*.pyo
+*.pyd
+
+# Environment variables
+.env
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# VS Code
+.vscode/
+
+# Dagster
+.dagster_home/
+
+# Logs
 *.log
-drugs.jsonl
 backfill.log
-upload.log
+r2_pipeline.log
+
+# Output data
+output/
+bronze/output/
+silver/output/
+gold/output/
+
+# Large generated files
+drug_urls.txt
+audit_broken_links.txt
+audit_orphan_files.txt
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Python build files
+build/
+dist/
+*.egg-info/
+
+# Pytest
+.pytest_cache/
+
+# Mypy
+.mypy_cache/
+
+# Ruff
+.ruff_cache/
+
+# Coverage
+.coverage
+htmlcov/
+
+# Local databases
+*.db
+*.sqlite
+*.sqlite3
+
+# Temporary files
+*.tmp
+*.temp

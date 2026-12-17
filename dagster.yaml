@@ -1,0 +1,22 @@
+run_coordinator:
+  module: dagster.core.run_coordinator
+  class: QueuedRunCoordinator
+
+run_retries:
+  enabled: true
+  max_retries: 2
+  retry_on_asset_or_op_failure: false
+
+concurrency:
+  runs:
+    max_concurrent_runs: 2
+    tag_concurrency_limits:
+      - key: "dagster/concurrency_key"
+        value: "bronze_crawl"
+        limit: 1
+      - key: "dagster/concurrency_key"
+        value: "pharma_postgres"
+        limit: 1
+  pools:
+    default_limit: 1
+    granularity: run
