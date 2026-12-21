@@ -62,6 +62,12 @@ class R2Resource(ConfigurableResource):
     def mapped_urls_key(self) -> str:
         return f"{self.resolved_prefix()}/mapped_urls.json"
 
+    def urls_txt_key(self) -> str:
+        return f"{self.resolved_prefix()}/urls.txt"
+
+    def checkpoint_key(self, shard_id: str) -> str:
+        return f"{self.resolved_prefix()}/checkpoints/crawl_state_{shard_id}.sqlite"
+
     def image_prefix(self) -> str:
         return f"{self.resolved_prefix()}/images"
 

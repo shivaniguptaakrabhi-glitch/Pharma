@@ -11,13 +11,13 @@ import sqlite3
 import time
 import zlib
 from pathlib import Path
-from typing import Any, TextIO
+from typing import Any, Iterable, TextIO
 from urllib.parse import urlparse
 
 import httpx
 
 from bronze.extractor import extract_1mg_record
-from bronze.mapper import map_required_urls
+from bronze.mapper import load_urls_from_txt, map_required_urls
 
 DEFAULT_HEADERS = {
     "User-Agent": (
@@ -31,21 +31,84 @@ logger = logging.getLogger(__name__)
 
 
 def init_state_db(db_path: Path) -> sqlite3.Connection:
-    """Initialize SQLite progress tracker for resumable crawling."""
+    """Initialize SQLite progress tracker for resumable crawling (recreates if corrupted)."""
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(db_path)
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS crawl_status (
-            url TEXT PRIMARY KEY,
-            status TEXT NOT NULL,
-            http_status INTEGER,
-            updated_at REAL NOT NULL
-        )
-        """
-    )
-    conn.commit()
-    return conn
+    for attempt in range(2):
+        conn = sqlite3.connect(db_path)
+        try:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS crawl_status (
+                    url TEXT PRIMARY KEY,
+                    status TEXT NOT NULL,
+                    http_status INTEGER,
+                    updated_at REAL NOT NULL
+                )
+                """
+            )
+            conn.commit()
+            return conn
+        except sqlite3.DatabaseError:
+            conn.close()
+            if attempt == 0:
+                db_path.unlink(missing_ok=True)
+                continue
+            raise
+    raise RuntimeError(f"Unable to initialize SQLite state DB: {db_path}")
+
+
+def seed_state_from_urls(db_path: Path, urls: Iterable[str]) -> int:
+    """Record already-crawled URLs as 'ok' in SQLite (idempotent via INSERT OR IGNORE)."""
+    conn = init_state_db(db_path)
+    now_ts = time.time()
+    inserted = 0
+    try:
+        batch = [(u.strip(), "ok", 200, now_ts) for u in urls if u and str(u).strip()]
+        if batch:
+            before = conn.total_changes
+            conn.executemany(
+                "INSERT OR IGNORE INTO crawl_status (url, status, http_status, updated_at) VALUES (?, ?, ?, ?)",
+                batch,
+            )
+            inserted = conn.total_changes - before
+            conn.commit()
+    finally:
+        conn.close()
+    return inserted
+
+
+def count_ok_urls(db_path: Path) -> int:
+    """Return number of URLs currently marked 'ok' in SQLite checkpoint."""
+    if not db_path.exists():
+        return 0
+    try:
+        conn = init_state_db(db_path)
+    except sqlite3.DatabaseError:
+        return 0
+    try:
+        row = conn.execute("SELECT COUNT(*) FROM crawl_status WHERE status = 'ok'").fetchone()
+        return int(row[0]) if row else 0
+    except sqlite3.DatabaseError:
+        return 0
+    finally:
+        conn.close()
+
+
+def seed_state_from_output_file(db_path: Path, output_path: Path, *, fmt: str = "auto") -> int:
+    """Populate SQLite 'ok' checkpoints from existing JSON/JSONL records' source_url values."""
+    if not output_path.exists() or output_path.stat().st_size <= 2:
+        return 0
+    from silver.normalize import iter_local_records
+
+    try:
+        urls = [
+            str(rec.get("source_url") or "").strip()
+            for rec in iter_local_records(output_path, fmt=fmt)
+            if isinstance(rec, dict) and rec.get("source_url")
+        ]
+    except Exception:
+        return 0
+    return seed_state_from_urls(db_path, urls)
 
 
 def filter_pending_urls(urls: list[str], conn: sqlite3.Connection, limit: int | None) -> list[str]:
@@ -168,11 +231,12 @@ class CombinedWriter:
             self._fp = self.output_path.open("a", encoding="utf-8")
             return
 
-        # Streaming resumable JSON array: "[" ... "\n]"
+        # Streaming resumable JSON array: "[" ... "\n]" (also repairs unclosed array after abrupt crash)
         if self.output_path.exists() and self.output_path.stat().st_size > 0:
             with self.output_path.open("rb+") as bf:
                 size = self.output_path.stat().st_size
-                start_pos = max(0, size - 32)
+                head = bf.read(64).lstrip()
+                start_pos = max(0, size - 64)
                 bf.seek(start_pos)
                 tail = bf.read().rstrip()
                 if tail.endswith(b"]"):
@@ -182,6 +246,11 @@ class CombinedWriter:
                     self.has_items = cut_pos > 2 or tail[:-1].strip() != b"["
                 elif start_pos == 0 and tail == b"[":
                     self.has_items = False
+                elif head.startswith(b"[") and tail.endswith((b"}", b",")):
+                    if tail.endswith(b","):
+                        bf.seek(start_pos + len(tail) - 1)
+                        bf.truncate()
+                    self.has_items = True
                 else:
                     raise ValueError(f"Cannot resume non-JSON-array file: {self.output_path}")
             self._fp = self.output_path.open("a", encoding="utf-8")
@@ -226,6 +295,10 @@ async def run_urls(
     html_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Run resumable async crawl over an in-memory list of mapped URLs."""
+    if output_path.exists() and output_path.stat().st_size > 2 and count_ok_urls(state_db) == 0:
+        seeded = seed_state_from_output_file(state_db, output_path, fmt=fmt)
+        if seeded:
+            logger.info("Seeded %d already-crawled URLs into %s from %s", seeded, state_db, output_path)
     conn = init_state_db(state_db)
     pending = filter_pending_urls(urls, conn, limit)
     if not pending:
@@ -307,7 +380,10 @@ async def run_urls(
                 )
     finally:
         writer.close()
-        conn.close()
+        try:
+            conn.commit()
+        finally:
+            conn.close()
 
     logger.info("Finished: ok=%d, skipped/err=%d", counts["ok"], counts["other"])
     return {
@@ -392,6 +468,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     parser = argparse.ArgumentParser(description="Tata 1mg combined drugs+generics JSON crawler.")
     parser.add_argument("--url", help="Crawl and print a single Tata 1mg URL.")
+    parser.add_argument("--urls-file", type=Path, default=None, help="Optional .txt file of URLs (1 per line) to crawl instead of DomainMapper.")
     parser.add_argument("--output", type=Path, default=None)
     parser.add_argument("--state-db", type=Path, default=None)
     parser.add_argument("--format", choices=("json", "jsonl"), default="json", help="Output single JSON array or JSONL.")
@@ -438,6 +515,7 @@ def main() -> None:
     if args.url:
         asyncio.run(run_single(args.url, images_dir=images_dir, html_dir=html_dir))
     else:
+        file_urls = load_urls_from_txt(args.urls_file) if args.urls_file else None
         asyncio.run(
             run_mapped_crawl(
                 output_path=output_path,
@@ -454,6 +532,7 @@ def main() -> None:
                 map_timeout=args.map_timeout,
                 partition_index=args.partition_index,
                 total_partitions=args.total_partitions,
+                urls=file_urls,
             )
         )
 

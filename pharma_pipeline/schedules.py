@@ -1,4 +1,4 @@
-"""Schedules for automated periodic Bronze crawling."""
+"""Schedules for automated periodic Bronze crawling (also runs on-demand when triggered manually)."""
 
 from dagster import DefaultScheduleStatus, ScheduleDefinition
 
@@ -11,7 +11,7 @@ bronze_crawl_schedule = ScheduleDefinition(
     execution_timezone="Asia/Kolkata",
     default_status=DefaultScheduleStatus.RUNNING,
     description=(
-        "Weekly URL discovery on 1mg.com; downstream automation triggers Bronze partition crawling, "
-        "which uploads to R2 and feeds Silver -> Gold."
+        "Weekly URL discovery on 1mg.com (also supports manual on-demand triggers anytime); "
+        "downstream sensors automatically trigger Bronze -> R2 -> Silver -> Gold."
     ),
 )

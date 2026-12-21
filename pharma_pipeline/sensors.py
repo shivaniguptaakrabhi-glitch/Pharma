@@ -10,11 +10,14 @@ fast attempts) and then enters a 6-hour recovery probe interval so extended outa
 """
 
 import json
+import os
 import posixpath
 import re
 import time
+from pathlib import Path
 from typing import Callable
 
+import botocore.exceptions
 from dagster import (
     AssetRecordsFilter,
     AssetSelection,
@@ -26,18 +29,23 @@ from dagster import (
     RunsFilter,
     SensorEvaluationContext,
     SensorResult,
+    SkipReason,
     sensor,
 )
 
+from bronze.mapper import compute_urls_sha256, filter_mapped_urls, load_urls_from_txt, parse_urls_txt, write_urls_txt
 from pharma_pipeline.assets.bronze import bronze_r2_partitions
 from pharma_pipeline.assets.gold import gold_child_tables, gold_medicines
 from pharma_pipeline.constants import (
+    BRONZE_MAPPED_URLS_ASSET_KEY,
+    BRONZE_MAP_JOB_NAME,
+    BRONZE_POOL,
     POSTGRES_POOL,
     RUN_RETRY_ONLY_ON_CRASH_TAGS,
     SHARDS_PARTITIONS,
     SILVER_ASSET_KEY,
 )
-from pharma_pipeline.jobs import silver_job
+from pharma_pipeline.jobs import bronze_map_job, silver_job
 from pharma_pipeline.resources import R2Resource
 
 _SHARD_FILE_RE = re.compile(r"^(part_\d{2})\.(?:json|jsonl)$")
@@ -246,3 +254,115 @@ gold_automation_sensor = AutomationConditionSensorDefinition(
     default_status=DefaultSensorStatus.RUNNING,
     description="Builds Gold once all Silver partitions are loaded, none is running or failed, and Silver changed.",
 )
+
+
+def _latest_mapped_urls_sha256(instance: DagsterInstance) -> str | None:
+    records = instance.fetch_materializations(
+        AssetRecordsFilter(asset_key=BRONZE_MAPPED_URLS_ASSET_KEY), limit=1
+    ).records
+    if not records:
+        return None
+    val = records[0].asset_materialization.metadata.get("urls_sha256")
+    return (getattr(val, "value", None) or None) if val is not None else None
+
+
+@sensor(
+    job=bronze_map_job,
+    minimum_interval_seconds=60,
+    default_status=DefaultSensorStatus.RUNNING,
+    description="Triggers bronze_map_job (without DomainMapper full scan) whenever local output/urls.txt or R2 urls.txt adds new URLs.",
+)
+def urls_txt_sensor(context: SensorEvaluationContext, r2: R2Resource):
+    out_dir = Path(os.getenv("PHARMA_OUTPUT_DIR", "output"))
+    urls_txt = out_dir / "urls.txt"
+    r2_cache_txt = out_dir / ".r2_urls_cache.txt"
+    collected: list[str] = load_urls_from_txt(urls_txt)
+
+    cursor_state: dict = {}
+    if context.cursor:
+        try:
+            parsed = json.loads(context.cursor)
+            if isinstance(parsed, dict):
+                cursor_state = parsed
+        except json.JSONDecodeError:
+            cursor_state = {}
+
+    r2_etag = str(cursor_state.get("r2_etag") or "")
+    r2_key = r2.urls_txt_key()
+    try:
+        s3 = r2.get_client()
+        head = s3.head_object(Bucket=r2.bucket_name, Key=r2_key)
+        cur_etag = str(head.get("ETag") or "").strip('"')
+        if cur_etag and (cur_etag != r2_etag or not r2_cache_txt.exists()):
+            obj = s3.get_object(Bucket=r2.bucket_name, Key=r2_key)
+            body = obj["Body"]
+            try:
+                parsed_r2 = parse_urls_txt(body.read().decode("utf-8", errors="ignore"))
+            finally:
+                body.close()
+            write_urls_txt(r2_cache_txt, parsed_r2)
+            r2_etag = cur_etag
+    except botocore.exceptions.ClientError as exc:
+        code = str(exc.response.get("Error", {}).get("Code", ""))
+        if code not in {"404", "NoSuchKey", "NotFound", "NoSuchBucket"}:
+            raise
+    except Exception:
+        # Local urls.txt still works cleanly if R2 is not configured in local-only setups
+        pass
+
+    r2_cached_urls = load_urls_from_txt(r2_cache_txt)
+    merged_urls = filter_mapped_urls([*collected, *r2_cached_urls])
+    if not merged_urls:
+        return SkipReason("No URLs in local output/urls.txt or R2 urls.txt.")
+
+    cur_sha256 = compute_urls_sha256(merged_urls)
+    latest_sha256 = _latest_mapped_urls_sha256(context.instance)
+    if cur_sha256 == latest_sha256:
+        return SensorResult(
+            run_requests=[],
+            cursor=json.dumps({"urls_sha256": cur_sha256, "r2_etag": r2_etag}),
+            skip_reason="urls.txt matches latest bronze_mapped_urls materialization.",
+        )
+
+    in_flight = bool(
+        context.instance.get_run_records(
+            RunsFilter(job_name=BRONZE_MAP_JOB_NAME, statuses=_IN_FLIGHT_STATUSES), limit=1
+        )
+    )
+    if in_flight or cur_sha256 == cursor_state.get("triggered_sha256"):
+        return SensorResult(
+            run_requests=[],
+            cursor=json.dumps({**cursor_state, "r2_etag": r2_etag}),
+            skip_reason="bronze_map_job is already queued/running or already triggered for this urls.txt set.",
+        )
+
+    return SensorResult(
+        run_requests=[
+            RunRequest(
+                run_key=f"urls_txt:{cur_sha256}",
+                run_config={
+                    "ops": {
+                        BRONZE_MAPPED_URLS_ASSET_KEY.to_user_string(): {
+                            "config": {
+                                "scan_live": False,
+                                "read_urls_file": True,
+                                "merge_existing_manifest": True,
+                            }
+                        }
+                    }
+                },
+                tags={
+                    **RUN_RETRY_ONLY_ON_CRASH_TAGS,
+                    "dagster/concurrency_key": BRONZE_POOL,
+                    "urls_sha256": cur_sha256,
+                },
+            )
+        ],
+        cursor=json.dumps(
+            {
+                "urls_sha256": cur_sha256,
+                "triggered_sha256": cur_sha256,
+                "r2_etag": r2_etag,
+            }
+        ),
+    )

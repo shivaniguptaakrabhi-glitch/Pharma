@@ -57,6 +57,7 @@ def test_dagster_defs_structure():
     assert {s.name for s in (defs.schedules or [])} == {"bronze_crawl_schedule"}
     assert {s.name for s in (defs.sensors or [])} == {
         "bronze_automation_sensor",
+        "urls_txt_sensor",
         "r2_shards_sensor",
         "gold_automation_sensor",
     }
@@ -761,6 +762,7 @@ def test_bronze_map_and_crawl_jobs_with_moto_r2_cycle_reset_and_captcha(monkeypa
 
         manifest_local = tmp_path / "mapped_urls.json"
         assert manifest_local.exists()
+        assert (tmp_path / "urls.txt").exists()
         manifest_data = json.loads(manifest_local.read_text(encoding="utf-8"))
         assert manifest_data["urls"] == sample_urls
         cycle_1 = manifest_data["cycle_id"]
@@ -769,15 +771,18 @@ def test_bronze_map_and_crawl_jobs_with_moto_r2_cycle_reset_and_captcha(monkeypa
             s3.get_object(Bucket="bronze-test-bucket", Key="tata-1mg/mapped_urls.json")["Body"].read().decode("utf-8")
         )
         assert r2_manifest["cycle_id"] == cycle_1
+        r2_txt = s3.get_object(Bucket="bronze-test-bucket", Key="tata-1mg/urls.txt")["Body"].read().decode("utf-8")
+        assert r2_txt.splitlines() == sample_urls
 
         # Crawl part_01 (uses cached manifest, writes partition JSON + image, uploads both to R2)
         seen_state_exists: list[bool] = []
 
         async def fake_run_mapped_crawl(**kw):
+            from bronze.crawler import init_state_db
+
             state_db = kw["state_db"]
             seen_state_exists.append(state_db.exists())
-            state_db.parent.mkdir(parents=True, exist_ok=True)
-            state_db.write_text("checkpoint", encoding="utf-8")
+            init_state_db(state_db).close()
             out_p = kw["output_path"]
             out_p.parent.mkdir(parents=True, exist_ok=True)
             out_p.write_text(json.dumps([{"medicine_id": "1mg_1", "medicineName": "Dolo"}]), encoding="utf-8")
@@ -794,6 +799,7 @@ def test_bronze_map_and_crawl_jobs_with_moto_r2_cycle_reset_and_captcha(monkeypa
 
         listed_keys = {o["Key"] for o in s3.list_objects_v2(Bucket="bronze-test-bucket").get("Contents", [])}
         assert "tata-1mg/partitions/part_01.json" in listed_keys
+        assert "tata-1mg/checkpoints/crawl_state_part_01.sqlite" in listed_keys
         assert "tata-1mg/images/1mg_1.jpg" in listed_keys
 
         # Retry within SAME cycle_id -> preserves SQLite checkpoint
@@ -801,21 +807,122 @@ def test_bronze_map_and_crawl_jobs_with_moto_r2_cycle_reset_and_captcha(monkeypa
             bronze_job.execute_in_process(partition_key="part_01", resources={"r2": r2})
         assert seen_state_exists[-1] is True
 
-        # New cycle_id -> resets SQLite checkpoint for fresh crawl
+        # New cycle_id with default resume_existing=True -> STILL preserves SQLite checkpoint (no overwrite!)
         with patch("pharma_pipeline.assets.bronze.map_required_urls", side_effect=fake_map_required_urls):
             bronze_map_job.execute_in_process(resources={"r2": r2})
         with patch("pharma_pipeline.assets.bronze.run_mapped_crawl", side_effect=fake_run_mapped_crawl):
             bronze_job.execute_in_process(partition_key="part_01", resources={"r2": r2})
+        assert seen_state_exists[-1] is True
+
+        # Explicit reset_state=True -> resets SQLite checkpoint for fresh crawl
+        with patch("pharma_pipeline.assets.bronze.run_mapped_crawl", side_effect=fake_run_mapped_crawl):
+            bronze_job.execute_in_process(
+                partition_key="part_01",
+                resources={"r2": r2},
+                run_config={"ops": {"bronze_r2_partitions": {"config": {"reset_state": True}}}},
+            )
         assert seen_state_exists[-1] is False
 
-        # Anti-bot / CAPTCHA stop -> fails fast without retries
-        async def fake_captcha(**_kw):
-            return {"total_urls": 1, "pending_urls": 1, "ok": 0, "other": 1, "blocked_captcha": True}
+        # Anti-bot / CAPTCHA stop mid-crawl -> uploads SQLite checkpoint + partial new records before Failing
+        async def fake_captcha_partial(**kw):
+            out_p = kw["output_path"]
+            out_p.write_text(
+                json.dumps(
+                    [
+                        {"medicine_id": "1mg_1", "medicineName": "Dolo", "source_url": "https://www.1mg.com/drugs/dolo-650-1"},
+                        {"medicine_id": "1mg_2", "medicineName": "Calpol", "source_url": "https://www.1mg.com/drugs/calpol-500-2"},
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            return {"total_urls": 2, "pending_urls": 2, "ok": 1, "other": 1, "blocked_captcha": True}
 
-        with patch("pharma_pipeline.assets.bronze.run_mapped_crawl", side_effect=fake_captcha):
+        with patch("pharma_pipeline.assets.bronze.run_mapped_crawl", side_effect=fake_captcha_partial):
             with pytest.raises(Failure) as exc_info:
                 bronze_job.execute_in_process(partition_key="part_01", resources={"r2": r2})
         assert exc_info.value.allow_retries is False
+        partial_r2 = json.loads(
+            s3.get_object(Bucket="bronze-test-bucket", Key="tata-1mg/partitions/part_01.json")["Body"].read().decode("utf-8")
+        )
+        assert [r["medicine_id"] for r in partial_r2] == ["1mg_1", "1mg_2"]
+
+
+def test_bronze_restores_existing_r2_partition_and_appends_without_overwriting(monkeypatch, tmp_path):
+    """If local output/ is wiped or on another worker, existing R2 data is restored and appended, never overwritten."""
+    import boto3
+    from moto import mock_aws
+
+    from bronze.crawler import CombinedWriter, filter_pending_urls, init_state_db
+    from pharma_pipeline.resources import R2Resource
+
+    monkeypatch.setenv("PHARMA_OUTPUT_DIR", str(tmp_path))
+    for k in ("R2_ACCOUNT_ID", "R2_ENDPOINT_URL", "S3_ENDPOINT_URL"):
+        monkeypatch.setenv(k, "")
+    for k in ("R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
+        monkeypatch.setenv(k, "test")
+    monkeypatch.setenv("R2_BUCKET_NAME", "bronze-test-bucket")
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
+    monkeypatch.setenv("DATABASE_URL", "dummy")
+
+    existing_record = {
+        "medicine_id": "1mg_100",
+        "medicineName": "Existing Gold Drug",
+        "source_url": "https://www.1mg.com/drugs/existing-100",
+    }
+    new_url = "https://www.1mg.com/drugs/new-added-200"
+
+    r2 = R2Resource(
+        account_id="",
+        endpoint_url="",
+        access_key_id="test",
+        secret_access_key="test",
+        region="us-east-1",
+        bucket_name="bronze-test-bucket",
+        prefix="tata-1mg",
+    )
+
+    with mock_aws():
+        s3 = boto3.client("s3", region_name="us-east-1")
+        s3.create_bucket(Bucket="bronze-test-bucket")
+        s3.put_object(
+            Bucket="bronze-test-bucket",
+            Key="tata-1mg/mapped_urls.json",
+            Body=json.dumps({"cycle_id": "c_new", "urls": [existing_record["source_url"], new_url]}).encode("utf-8"),
+        )
+        s3.put_object(
+            Bucket="bronze-test-bucket",
+            Key="tata-1mg/partitions/part_01.json",
+            Body=json.dumps([existing_record]).encode("utf-8"),
+        )
+
+        seen_pending: list[list[str]] = []
+
+        async def fake_append_crawl(**kw):
+            conn = init_state_db(kw["state_db"])
+            try:
+                pending = filter_pending_urls(kw["urls"], conn, kw["limit"])
+            finally:
+                conn.close()
+            seen_pending.append(pending)
+            w = CombinedWriter(kw["output_path"], fmt="json")
+            try:
+                for u in pending:
+                    w.write({"medicine_id": "1mg_200", "medicineName": "New Added Drug", "source_url": u})
+            finally:
+                w.close()
+            return {"total_urls": len(kw["urls"]), "pending_urls": len(pending), "ok": len(pending), "other": 0, "blocked_captcha": False}
+
+        bronze_job = defs.resolve_job_def("bronze_job")
+        with patch("pharma_pipeline.assets.bronze.run_mapped_crawl", side_effect=fake_append_crawl):
+            res = bronze_job.execute_in_process(partition_key="part_01", resources={"r2": r2})
+        assert res.success is True
+        # Existing R2 URL was seeded as 'ok' and skipped; only the new URL was crawled
+        assert seen_pending == [[new_url]]
+
+        final_r2 = json.loads(
+            s3.get_object(Bucket="bronze-test-bucket", Key="tata-1mg/partitions/part_01.json")["Body"].read().decode("utf-8")
+        )
+        assert [r["medicine_id"] for r in final_r2] == ["1mg_100", "1mg_200"]
 
 
 def test_bronze_schedule_and_automation_sensor_trigger_all_10_partitions():
@@ -901,3 +1008,70 @@ def test_split_s3_json_to_partitions_triggers_r2_shards_sensor(monkeypatch):
         )
         sensor_res = r2_shards_sensor(build_sensor_context(instance=instance, resources={"r2": r2}))
         assert [r.partition_key for r in sensor_res.run_requests] == [f"part_{i:02d}" for i in range(1, 11)]
+
+
+def test_urls_txt_sensor_triggers_on_new_urls_and_prevents_self_loop(monkeypatch, tmp_path):
+    import boto3
+    from dagster import DagsterInstance, DefaultSensorStatus, build_sensor_context
+    from moto import mock_aws
+
+    from pharma_pipeline.resources import R2Resource
+    from pharma_pipeline.sensors import urls_txt_sensor
+
+    monkeypatch.setenv("PHARMA_OUTPUT_DIR", str(tmp_path))
+    for k in ("R2_ACCOUNT_ID", "R2_ENDPOINT_URL", "S3_ENDPOINT_URL"):
+        monkeypatch.setenv(k, "")
+    for k in ("R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
+        monkeypatch.setenv(k, "test")
+    monkeypatch.setenv("R2_BUCKET_NAME", "bronze-test-bucket")
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
+    monkeypatch.setenv("DATABASE_URL", "dummy")
+
+    assert urls_txt_sensor.default_status == DefaultSensorStatus.RUNNING
+
+    r2 = R2Resource(
+        account_id="",
+        endpoint_url="",
+        access_key_id="test",
+        secret_access_key="test",
+        region="us-east-1",
+        bucket_name="bronze-test-bucket",
+        prefix="tata-1mg",
+    )
+
+    with mock_aws(), DagsterInstance.ephemeral() as instance:
+        s3 = boto3.client("s3", region_name="us-east-1")
+        s3.create_bucket(Bucket="bronze-test-bucket")
+
+        # 1. User or colleague writes URLs into local output/urls.txt -> sensor triggers bronze_map_job (scan_live=False)
+        urls_file = tmp_path / "urls.txt"
+        urls_file.write_text(
+            "# comment line\nhttps://www.1mg.com/drugs/dolo-650-74467\nhttps://www.1mg.com/invalid/page\n",
+            encoding="utf-8",
+        )
+        res1 = urls_txt_sensor(build_sensor_context(instance=instance, resources={"r2": r2}))
+        assert len(res1.run_requests) == 1
+        cfg = res1.run_requests[0].run_config["ops"]["bronze_mapped_urls"]["config"]
+        assert cfg == {"scan_live": False, "read_urls_file": True, "merge_existing_manifest": True}
+
+        # Execute bronze_map_job -> updates mapped_urls.json, urls.txt (both local + R2), and records urls_sha256
+        bronze_map_job = defs.resolve_job_def("bronze_map_job")
+        exec_res = bronze_map_job.execute_in_process(
+            instance=instance,
+            resources={"r2": r2},
+            run_config=res1.run_requests[0].run_config,
+        )
+        assert exec_res.success is True
+
+        # 2. Next sensor tick with same URLs -> does NOT re-trigger (no self-loop)
+        res2 = urls_txt_sensor(build_sensor_context(instance=instance, cursor=res1.cursor, resources={"r2": r2}))
+        assert len(res2.run_requests) == 0
+
+        # 3. Colleague uploads a new URL into R2 tata-1mg/urls.txt -> sensor detects new ETag + triggers again
+        s3.put_object(
+            Bucket="bronze-test-bucket",
+            Key="tata-1mg/urls.txt",
+            Body=b"https://www.1mg.com/drugs/dolo-650-74467\nhttps://www.1mg.com/drugs/calpol-500-2\n",
+        )
+        res3 = urls_txt_sensor(build_sensor_context(instance=instance, cursor=res2.cursor, resources={"r2": r2}))
+        assert len(res3.run_requests) == 1

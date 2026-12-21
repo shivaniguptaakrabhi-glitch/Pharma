@@ -127,3 +127,59 @@ def test_fetch_and_extract_404_429_and_captcha_with_mock_transport(monkeypatch):
     assert res_429_fail[1:] == ("failed", 429, None)
     assert res_cf[1:] == ("blocked_captcha", 200, None)
     assert res_rc[1:] == ("blocked_captcha", 200, None)
+
+
+def test_combined_writer_recovers_unclosed_array_and_seeds_checkpoint(tmp_path):
+    from bronze.crawler import count_ok_urls, seed_state_from_output_file
+
+    out_path = tmp_path / "part_01.json"
+    # Simulate an abrupt mid-crawl crash before closing ']' was written
+    out_path.write_text(
+        '[\n{"medicine_id": "1mg_1", "source_url": "https://www.1mg.com/drugs/a-1"},\n',
+        encoding="utf-8",
+    )
+
+    writer = CombinedWriter(out_path, fmt="json")
+    writer.write({"medicine_id": "1mg_2", "source_url": "https://www.1mg.com/drugs/b-2"})
+    writer.close()
+
+    parsed = json.loads(out_path.read_text(encoding="utf-8"))
+    assert [r["medicine_id"] for r in parsed] == ["1mg_1", "1mg_2"]
+
+    db_path = tmp_path / "crawl_state_part_01.sqlite"
+    assert seed_state_from_output_file(db_path, out_path, fmt="json") == 2
+    assert count_ok_urls(db_path) == 2
+    conn = init_state_db(db_path)
+    try:
+        pending = filter_pending_urls(
+            [
+                "https://www.1mg.com/drugs/a-1",
+                "https://www.1mg.com/drugs/b-2",
+                "https://www.1mg.com/drugs/c-3",
+            ],
+            conn,
+            limit=None,
+        )
+        assert pending == ["https://www.1mg.com/drugs/c-3"]
+    finally:
+        conn.close()
+
+
+def test_urls_txt_helpers_filter_dedup_and_hash_order_independently(tmp_path):
+    from bronze.mapper import compute_urls_sha256, load_urls_from_txt, write_urls_txt
+
+    txt = tmp_path / "urls.txt"
+    txt.write_text(
+        "# comment\n"
+        "https://www.1mg.com/drugs/a-1\n"
+        "https://www.1mg.com/drugs/a-1\n"
+        "https://www.1mg.com/about\n"
+        "https://www.1mg.com/generics/b-2\n",
+        encoding="utf-8",
+    )
+    loaded = load_urls_from_txt(txt)
+    assert loaded == ["https://www.1mg.com/drugs/a-1", "https://www.1mg.com/generics/b-2"]
+    assert compute_urls_sha256(loaded) == compute_urls_sha256(list(reversed(loaded)))
+
+    out = write_urls_txt(tmp_path / "saved.txt", loaded)
+    assert out.read_text(encoding="utf-8") == "https://www.1mg.com/drugs/a-1\nhttps://www.1mg.com/generics/b-2\n"

@@ -17,6 +17,7 @@ from pharma_pipeline.sensors import (
     bronze_automation_sensor,
     gold_automation_sensor,
     r2_shards_sensor,
+    urls_txt_sensor,
 )
 
 defs = Definitions(
@@ -43,6 +44,7 @@ defs = Definitions(
     ],
     sensors=[
         bronze_automation_sensor,
+        urls_txt_sensor,
         r2_shards_sensor,
         gold_automation_sensor,
     ],
