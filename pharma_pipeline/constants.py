@@ -16,6 +16,7 @@ BRONZE_PARTITIONS_ASSET_KEY = AssetKey("bronze_r2_partitions")
 SILVER_ASSET_KEY = AssetKey("silver_postgres_medicines")
 BRONZE_MAP_JOB_NAME = "bronze_map_job"
 BRONZE_JOB_NAME = "bronze_job"
+BRONZE_CYCLE_JOB_NAME = "bronze_cycle_job"
 SILVER_JOB_NAME = "silver_job"
 GOLD_JOB_NAME = "gold_job"
 SILVER_CHECK_NAME = "silver_quality_check"

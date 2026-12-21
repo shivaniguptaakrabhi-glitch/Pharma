@@ -26,7 +26,20 @@ from dagster import (
     asset,
 )
 
-from bronze.crawler import run_mapped_crawl
+from bronze.crawler import run_mapped_crawl, run_urls
+from bronze.cycle import (
+    add_pending_file,
+    count_new_urls,
+    ensure_cycle,
+    ensure_state_db,
+    finish_cycle,
+    mark_all_stale,
+    pending_files as cycle_pending_files,
+    recently_dead_urls,
+    repair_json_array,
+    set_stage,
+    start_cycle,
+)
 from bronze.mapper import (
     DEFAULT_CONCURRENCY,
     DEFAULT_MAX_URLS,
@@ -58,6 +71,8 @@ __all__ = [
     "BronzeMapConfig",
     "bronze_mapped_urls",
     "bronze_r2_partitions",
+    "CycleCrawlConfig",
+    "crawled_data_file",
     "RawUploadConfig",
     "ImageBackfillConfig",
     "raw_data_in_r2",
@@ -67,6 +82,14 @@ __all__ = [
 ]
 
 _MISSING_R2_CODES = {"404", "NoSuchKey", "NotFound", "NoSuchBucket"}
+
+
+def _skip_dead_days() -> float:
+    """Pages that answered 'not found' are not retried for this many days (PHARMA_SKIP_DEAD_DAYS, default 30)."""
+    try:
+        return float(os.getenv("PHARMA_SKIP_DEAD_DAYS", "30"))
+    except ValueError:
+        return 30.0
 
 
 def _output_dir() -> Path:
@@ -130,6 +153,7 @@ class BronzeMapConfig(Config):
     concurrency: int = DEFAULT_CONCURRENCY
     source_timeout: int = DEFAULT_SOURCE_TIMEOUT
     upload_to_r2: bool = True
+    full_refresh: bool = False  # True = this cycle also re-crawls URLs that were crawled before
 
 
 class BronzeCrawlConfig(Config):
@@ -164,6 +188,7 @@ def bronze_mapped_urls(
     config: BronzeMapConfig,
     r2: R2Resource,
 ) -> MaterializeResult:
+    start_cycle(full_refresh=config.full_refresh, out=_output_dir())
     urls = asyncio.run(
         map_required_urls(
             domain=config.domain,
@@ -186,6 +211,14 @@ def bronze_mapped_urls(
     drugs_count = sum(1 for u in urls if urlparse(u).path.strip("/").startswith("drugs/"))
     generics_count = sum(1 for u in urls if urlparse(u).path.strip("/").startswith("generics/"))
 
+    # which of these URLs has the crawler not finished yet? (nothing is deleted or reset here)
+    state_db, seeded = ensure_state_db(out)
+    new_urls = count_new_urls(urls, state_db, _skip_dead_days())
+    set_stage("map", out=out, total_urls=len(urls), new_urls=new_urls, seeded_from_files=seeded,
+              full_refresh=config.full_refresh)
+    context.log.info("%d of %d mapped URLs are new (not crawled yet)%s", new_urls, len(urls),
+                     f"; progress file rebuilt from existing data files ({seeded} URLs)" if seeded else "")
+
     r2_key = ""
     if config.upload_to_r2:
         s3 = r2.get_client()
@@ -204,6 +237,8 @@ def bronze_mapped_urls(
             "cycle_id": MetadataValue.text(cycle_id),
             "mapped_at": MetadataValue.text(mapped_at),
             "total_urls": len(urls),
+            "new_urls": new_urls,
+            "full_refresh": config.full_refresh,
             "drugs_urls": drugs_count,
             "generics_urls": generics_count,
             "local_path": MetadataValue.text(str(manifest_path)),
@@ -349,8 +384,17 @@ def bronze_r2_partitions(
 # ---------------------------------------------------------------------------------------------------------------------
 
 
+class CycleCrawlConfig(Config):
+    concurrency: int = 10
+    limit: int | None = None  # e.g. 50 = crawl only 50 pending URLs (test run)
+    delay: float = 0.0
+    retries: int = 3
+    download_images: bool = True
+    save_html: bool = False
+
+
 class RawUploadConfig(Config):
-    data_file: str = "output/1mg_data.json"  # one record per line
+    data_file: str | None = None  # empty = every crawled file of the cycle that is not yet uploaded
     workers: int = 3
     limit: int | None = None  # e.g. 20 = test with the first 20 records only
 
@@ -361,61 +405,176 @@ class ImageBackfillConfig(Config):
 
 
 @contextmanager
-def _r2_logs_to_dagster(context: AssetExecutionContext):
-    """bronze/r2_upload.py writes progress with the logging module; show it in the Dagster run log."""
+def _logs_to_dagster(context: AssetExecutionContext, *logger_names: str):
+    """The bronze modules write progress with the logging module; show it in the Dagster run log."""
 
     class _Handler(logging.Handler):
         def emit(self, record: logging.LogRecord) -> None:
             level = logging.getLevelName(record.levelno).lower()
             getattr(context.log, level if level in ("debug", "info", "warning", "error") else "info")(record.getMessage())
 
-    r2_logger = logging.getLogger("bronze.r2_upload")
     handler = _Handler()
-    old_level = r2_logger.level
-    r2_logger.addHandler(handler)
-    r2_logger.setLevel(logging.INFO)
+    loggers = [logging.getLogger(n) for n in logger_names]
+    old_levels = [lg.level for lg in loggers]
+    for lg in loggers:
+        lg.addHandler(handler)
+        lg.setLevel(logging.INFO)
     try:
         yield
     finally:
-        r2_logger.removeHandler(handler)
-        r2_logger.setLevel(old_level)
+        for lg, level in zip(loggers, old_levels):
+            lg.removeHandler(handler)
+            lg.setLevel(level)
+
+
+def _r2_logs_to_dagster(context: AssetExecutionContext):
+    return _logs_to_dagster(context, "bronze.r2_upload")
 
 
 def _as_failure(exc: R2PipelineError) -> Failure:
     return Failure(str(exc), allow_retries=False)  # a problem the user must fix: retrying will not help
 
 
+def _files_for_upload(data_file: str | None) -> list[str]:
+    """The file given in the run config, else every crawled file of the cycle that is still waiting to be uploaded."""
+    return [data_file] if data_file else cycle_pending_files(_output_dir())
+
+
+def _nothing_to_do(context: AssetExecutionContext, step: str) -> MaterializeResult:
+    context.log.info("%s: the crawl produced no new data file, nothing to do.", step)
+    return MaterializeResult(metadata={"skipped": MetadataValue.bool(True)})
+
+
+@asset(
+    group_name="bronze",
+    deps=[bronze_mapped_urls],
+    retry_policy=RetryPolicy(max_retries=1, delay=120),
+    pool=BRONZE_POOL,
+    kinds={"python", "crawler"},
+    description=(
+        "Crawls and extracts the URLs the crawler has not finished yet (all URLs after a full-refresh mapping) into a "
+        "new dated file output/1mg_data_<date>.json and downloads the product images. Stops cleanly on an anti-bot page."
+    ),
+)
+def crawled_data_file(context: AssetExecutionContext, config: CycleCrawlConfig) -> MaterializeResult:
+    out = _output_dir()
+    manifest = out / "mapped_urls.json"
+    if not manifest.is_file():
+        raise Failure("output/mapped_urls.json is missing: run bronze_mapped_urls first.", allow_retries=False)
+    urls, _ = _parse_mapped_payload(json.loads(manifest.read_text(encoding="utf-8")))
+
+    cycle = ensure_cycle(out)
+    data_file = Path(cycle["data_file"])
+
+    # a hard stop (power cut, killed process) can leave a data file without its closing bracket
+    for leftover in {*cycle["pending_files"], str(data_file)}:
+        if Path(leftover).is_file() and repair_json_array(Path(leftover)):
+            context.log.warning("Repaired the unfinished data file %s", leftover)
+
+    state_db, seeded = ensure_state_db(out)
+    stale = 0
+    if cycle.get("full_refresh") and not cycle.get("stages", {}).get("refresh", {}).get("marked"):
+        stale = mark_all_stale(state_db)  # once per cycle: a retry of this step must continue, not start over
+        set_stage("refresh", out=out, marked=True, stale_urls=stale)
+        context.log.info("Full refresh: %d finished URLs are crawled again.", stale)
+
+    dead = recently_dead_urls(state_db, _skip_dead_days())
+    if dead:
+        urls = [u for u in urls if u not in dead]
+        context.log.info("Skipping %d pages that answered 'not found' in the last %g days.", len(dead), _skip_dead_days())
+
+    with _logs_to_dagster(context, "bronze.crawler"):
+        result = asyncio.run(
+            run_urls(
+                urls=urls,
+                output_path=data_file,
+                state_db=state_db,
+                concurrency=config.concurrency,
+                limit=config.limit,
+                delay=config.delay,
+                retries=config.retries,
+                fmt="json",
+                images_dir=(out / "images") if config.download_images else None,
+                html_dir=(out / "raw") if config.save_html else None,
+            )
+        )
+
+    records = int(result.get("ok", 0))
+    blocked = bool(result.get("blocked_captcha"))
+    complete = (not blocked) and config.limit is None
+    # the file may also hold records from an earlier attempt of this same cycle: only an EMPTY file is removed
+    has_content = data_file.is_file() and data_file.stat().st_size > 16
+    if has_content:
+        add_pending_file(data_file, out=out)
+    elif data_file.is_file():
+        data_file.unlink()
+    if blocked:
+        context.log.warning(
+            "Stopped by an anti-bot page after %d records. The progress is saved; the next cycle continues from here.",
+            records,
+        )
+    set_stage("crawl", out=out, records=records, other=int(result.get("other", 0)),
+              pending_urls=int(result.get("pending_urls", 0)), blocked_captcha=blocked, complete=complete,
+              data_file=str(data_file) if has_content else "")
+    context.log.info("Crawl finished: %d new records%s.", records, f" in {data_file.name}" if has_content else "")
+    return MaterializeResult(
+        metadata={
+            "new_records": records,
+            "other_results": int(result.get("other", 0)),
+            "pending_urls_at_start": int(result.get("pending_urls", 0)),
+            "blocked_by_captcha": MetadataValue.bool(blocked),
+            "data_file": MetadataValue.text(str(data_file) if has_content else "(none)"),
+            "progress_file_seeded": seeded,
+            "marked_for_refresh": stale,
+            "skipped_not_found_pages": len(dead),
+        }
+    )
+
+
 @asset(
     group_name="bronze_upload",
+    deps=[crawled_data_file],
     kinds={"python", "r2"},
-    description="upload_data_batches(): the crawled data file -> gzip batches in R2 (<prefix>/raw/).",
+    description="upload_data_batches(): the crawled data file(s) -> gzip batches in R2 (<prefix>/raw/).",
 )
 def raw_data_in_r2(context: AssetExecutionContext, config: RawUploadConfig) -> MaterializeResult:
+    files = _files_for_upload(config.data_file)
+    if not files:
+        return _nothing_to_do(context, "raw_data_in_r2")
+    totals: dict[str, int] = {}
     try:
         with _r2_logs_to_dagster(context):
-            stats = upload_data_batches(config.data_file, limit=config.limit, workers=config.workers)
+            for path in files:
+                for key, value in upload_data_batches(path, limit=config.limit, workers=config.workers).items():
+                    totals[key] = totals.get(key, 0) + value
     except R2PipelineError as exc:
         raise _as_failure(exc) from exc
-    return MaterializeResult(
-        metadata={"data_file": MetadataValue.text(config.data_file), **{f"batches_{k}": v for k, v in stats.items()}}
-    )
+    set_stage("raw", out=_output_dir(), files=len(files), **totals)
+    return MaterializeResult(metadata={"files": len(files), **{f"batches_{k}": v for k, v in totals.items()}})
 
 
 @asset(
     group_name="bronze_upload",
     deps=[raw_data_in_r2],
     kinds={"python", "postgres"},
-    description="load_medicines_to_postgres(): the crawled data file -> medicines table in Postgres.",
+    description="load_medicines_to_postgres(): the crawled data file(s) -> medicines table in Postgres.",
 )
 def medicines_in_postgres(context: AssetExecutionContext, config: RawUploadConfig) -> MaterializeResult:
+    files = _files_for_upload(config.data_file)
+    if not files:
+        return _nothing_to_do(context, "medicines_in_postgres")
+    totals: dict[str, int] = {}
     try:
         with _r2_logs_to_dagster(context):
-            stats = load_medicines_to_postgres(config.data_file, limit=config.limit)
+            for path in files:
+                for key, value in load_medicines_to_postgres(path, limit=config.limit).items():
+                    totals[key] = totals.get(key, 0) + value
     except R2PipelineError as exc:
         raise _as_failure(exc) from exc
-    if stats.get("failed"):
-        context.log.warning("%d records could not be saved (see the warnings above).", stats["failed"])
-    return MaterializeResult(metadata={f"medicines_{k}": v for k, v in stats.items()})
+    if totals.get("failed"):
+        context.log.warning("%d records could not be saved (see the warnings above).", totals["failed"])
+    set_stage("postgres", out=_output_dir(), files=len(files), **totals)
+    return MaterializeResult(metadata={f"medicines_{k}": v for k, v in totals.items()})
 
 
 @asset(
@@ -425,11 +584,14 @@ def medicines_in_postgres(context: AssetExecutionContext, config: RawUploadConfi
     description="backfill_images(): product images -> R2 (<prefix>/images/) and image_key in Postgres.",
 )
 def images_in_r2(context: AssetExecutionContext, config: ImageBackfillConfig) -> MaterializeResult:
+    if not cycle_pending_files(_output_dir()):
+        return _nothing_to_do(context, "images_in_r2")
     try:
         with _r2_logs_to_dagster(context):
             stats = backfill_images(config.limit, config.workers)
     except R2PipelineError as exc:
         raise _as_failure(exc) from exc
+    set_stage("images", out=_output_dir(), **stats)
     return MaterializeResult(metadata={f"images_{k}": v for k, v in stats.items()})
 
 
@@ -437,12 +599,22 @@ def images_in_r2(context: AssetExecutionContext, config: ImageBackfillConfig) ->
     group_name="bronze_upload",
     deps=[raw_data_in_r2, images_in_r2],
     kinds={"python", "r2"},
-    description="repartition_raw(): <prefix>/raw/ -> <prefix>/partitions/part_01..part_10.json (adds image_key). Triggers Silver.",
+    description=(
+        "repartition_raw(): <prefix>/raw/ -> <prefix>/partitions/part_01..part_10.json (adds image_key), then closes "
+        "the cycle. Triggers Silver."
+    ),
 )
 def partitions_in_r2(context: AssetExecutionContext) -> MaterializeResult:
+    out = _output_dir()
+    if not cycle_pending_files(out):
+        finish_cycle(out)
+        return _nothing_to_do(context, "partitions_in_r2")
     try:
         with _r2_logs_to_dagster(context):
             uploaded = repartition_raw()
     except R2PipelineError as exc:
         raise _as_failure(exc) from exc
+    set_stage("partitions", out=out, uploaded=bool(uploaded))
+    finish_cycle(out)
+    context.log.info("Cycle finished. Silver starts when R2 shows the new partition files.")
     return MaterializeResult(metadata={"partitions_uploaded": MetadataValue.bool(bool(uploaded))})

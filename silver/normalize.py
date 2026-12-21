@@ -1,7 +1,6 @@
 """Silver ETL: incrementally parse raw Tata 1mg JSON/JSONL, validate & normalize with Pydantic."""
 
 from __future__ import annotations
-
 import argparse
 import codecs
 import hashlib
@@ -701,6 +700,8 @@ class NormalizedMedicine(BaseModel):
     def _validate_non_negative_price(cls, v: Decimal | None) -> Decimal | None:
         if v is not None and v < 0:
             raise ValueError("price must be >= 0")
+        if v is not None and v == 0:
+            return None  # 0 means "no price listed" (e.g. vaccines); Gold requires a stored price to be > 0
         return v
 
     @field_validator("product_image_url", "source_url", mode="before")
@@ -1167,7 +1168,12 @@ def normalize_record(
     and confirms the image object actually exists in object storage.
     """
     model = NormalizedMedicine.model_validate(raw)
-    if s3_image_prefix and model.product_image_url and verified_image_keys is not None:
+    # repartition already put the real R2 image key on the record (image_key); use it when R2 confirms it exists.
+    record_image_key = str(raw.get("image_key") or "").strip()
+    if s3_image_prefix and verified_image_keys is not None and record_image_key and record_image_key in verified_image_keys:
+        model.image_s3_key = record_image_key
+        model.image_storage_url = build_image_storage_url(record_image_key, public_base_url)
+    elif s3_image_prefix and model.product_image_url and verified_image_keys is not None:
         ext = Path(str(model.product_image_url).split("?")[0]).suffix.lower()
         if ext not in (".jpg", ".jpeg", ".png", ".webp"):
             ext = ".jpg"
@@ -1183,6 +1189,8 @@ def normalize_record(
         model.image_storage_url = None
 
     dumped = _to_python_json_safe(model.model_dump(mode="python", exclude_none=True))
+    dumped.pop("image_key", None)  # already stored as image_s3_key / image_storage_url
+    dumped.pop("r2_image_url", None)
     cleaned = prune_empty(dumped)
     cleaned["content_hash"] = compute_content_hash(cleaned)
     return cleaned

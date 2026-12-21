@@ -14,6 +14,7 @@ import os
 import posixpath
 import re
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
@@ -31,15 +32,17 @@ from dagster import (
     sensor,
 )
 
+from bronze.cycle import load_cycle, parse_iso
 from pharma_pipeline.assets.bronze import bronze_r2_partitions
 from pharma_pipeline.assets.gold import gold_child_tables, gold_medicines
 from pharma_pipeline.constants import (
+    BRONZE_CYCLE_JOB_NAME,
     POSTGRES_POOL,
     RUN_RETRY_ONLY_ON_CRASH_TAGS,
     SHARDS_PARTITIONS,
     SILVER_ASSET_KEY,
 )
-from pharma_pipeline.jobs import bronze_upload_job, silver_job
+from pharma_pipeline.jobs import bronze_cycle_job, silver_job
 from pharma_pipeline.resources import R2Resource
 
 _SHARD_FILE_RE = re.compile(r"^(part_\d{2})\.(?:json|jsonl)$")
@@ -233,45 +236,83 @@ def r2_shards_sensor(context: SensorEvaluationContext, r2: R2Resource):
     )
 
 
-DATA_FILE_STABLE_SECONDS = 10 * 60  # the crawl must not have written to the file for this long
+_ACTIVE_RUN_STATUSES = [
+    DagsterRunStatus.QUEUED,
+    DagsterRunStatus.NOT_STARTED,
+    DagsterRunStatus.STARTING,
+    DagsterRunStatus.STARTED,
+]
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name, default))
+    except ValueError:
+        return default
+
+
+def decide_cycle(state: dict | None, now: datetime, *, interval_days: float, refresh_days: float, retry_hours: float):
+    """Pure decision for bronze_cycle_sensor: returns (start_now, full_refresh, reason)."""
+    if state is None:
+        return True, False, "no cycle has run yet"
+
+    last_refresh = parse_iso(state.get("last_full_refresh_at"))
+    refresh_due = last_refresh is not None and now - last_refresh >= timedelta(days=refresh_days)
+
+    if state.get("status") == "finished":
+        finished = parse_iso(state.get("finished_at")) or parse_iso(state.get("last_finished_at"))
+        blocked = bool(state.get("stages", {}).get("crawl", {}).get("blocked_captcha"))
+        wait = timedelta(hours=retry_hours) if blocked else timedelta(days=interval_days)
+        if finished is None or now - finished >= wait:
+            why = "the last crawl was stopped by an anti-bot page, continuing" if blocked else "the interval since the last cycle has passed"
+            return True, refresh_due, why
+        return False, False, f"last cycle finished {finished:%Y-%m-%d %H:%M} UTC; next one is due {finished + wait:%Y-%m-%d %H:%M} UTC"
+
+    # status "running" but no Dagster run is active: the cycle was interrupted
+    touched = parse_iso(state.get("updated_at")) or parse_iso(state.get("started_at"))
+    wait = timedelta(hours=retry_hours)
+    if touched is None or now - touched >= wait:
+        return True, bool(state.get("full_refresh")) or refresh_due, "the previous cycle was interrupted"
+    return False, False, f"the previous cycle was interrupted at {touched:%H:%M} UTC; retrying after {retry_hours:g} h"
 
 
 @sensor(
-    job=bronze_upload_job,
+    job=bronze_cycle_job,
     minimum_interval_seconds=300,
-    default_status=DefaultSensorStatus.RUNNING,
+    default_status=DefaultSensorStatus.STOPPED,
     description=(
-        "Starts bronze_upload_job (data file -> R2 -> Postgres -> images -> partitions) when a new or changed "
-        "output/1mg_data*.json appears and the crawl has stopped writing to it."
+        "Starts bronze_cycle_job (map -> crawl -> R2 -> Postgres -> images -> partitions) when Dagster starts and "
+        "whenever the last cycle is older than PHARMA_CYCLE_INTERVAL_DAYS (7). Every PHARMA_FULL_REFRESH_DAYS (30) the "
+        "cycle also re-crawls URLs that were crawled before. Turn it on after the test run succeeded."
     ),
 )
-def data_file_sensor(context: SensorEvaluationContext):
-    out_dir = Path(os.getenv("PHARMA_OUTPUT_DIR", "output"))
-    files = sorted(out_dir.glob("1mg_data*.json"), key=lambda p: p.stat().st_mtime)
-    if not files:
-        return SensorResult(skip_reason=f"No {out_dir / '1mg_data*.json'} file found.")
-    newest = files[-1]
-    stat = newest.stat()
-    if time.time() - stat.st_mtime < DATA_FILE_STABLE_SECONDS:
-        return SensorResult(skip_reason=f"{newest.name} changed in the last {DATA_FILE_STABLE_SECONDS // 60} min; waiting for the crawl to finish.")
-    signature = f"{newest.name}:{int(stat.st_mtime)}:{stat.st_size}"
-    if context.cursor == signature:
-        return SensorResult(skip_reason=f"{newest.name} was already processed.")
-    data_file = str(newest)
+def bronze_cycle_sensor(context: SensorEvaluationContext):
+    active = context.instance.get_runs(
+        filters=RunsFilter(job_name=BRONZE_CYCLE_JOB_NAME, statuses=_ACTIVE_RUN_STATUSES), limit=1
+    )
+    if active:
+        return SensorResult(skip_reason="A cycle is running.")
+
+    now = datetime.now(timezone.utc)
+    start, full_refresh, reason = decide_cycle(
+        load_cycle(),
+        now,
+        interval_days=_env_float("PHARMA_CYCLE_INTERVAL_DAYS", 7),
+        refresh_days=_env_float("PHARMA_FULL_REFRESH_DAYS", 30),
+        retry_hours=_env_float("PHARMA_CYCLE_RETRY_HOURS", 6),
+    )
+    if not start:
+        return SensorResult(skip_reason=reason)
+
+    context.log.info("Starting a cycle (%s)%s", reason, " with a full refresh" if full_refresh else "")
     return SensorResult(
         run_requests=[
             RunRequest(
-                run_key=signature,
-                run_config={
-                    "ops": {
-                        "raw_data_in_r2": {"config": {"data_file": data_file}},
-                        "medicines_in_postgres": {"config": {"data_file": data_file}},
-                    }
-                },
-                tags={**RUN_RETRY_ONLY_ON_CRASH_TAGS, "data_file": newest.name},
+                run_key=f"cycle-{now:%Y%m%d%H%M}",
+                run_config={"ops": {"bronze_mapped_urls": {"config": {"full_refresh": full_refresh}}}},
+                tags={**RUN_RETRY_ONLY_ON_CRASH_TAGS, "reason": reason[:100]},
             )
-        ],
-        cursor=signature,
+        ]
     )
 
 

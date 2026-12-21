@@ -2,7 +2,15 @@
 
 from dagster import Definitions
 
-from pharma_pipeline.assets.bronze import bronze_mapped_urls, bronze_r2_partitions
+from pharma_pipeline.assets.bronze import (
+    bronze_mapped_urls,
+    bronze_r2_partitions,
+    crawled_data_file,
+    images_in_r2,
+    medicines_in_postgres,
+    partitions_in_r2,
+    raw_data_in_r2,
+)
 from pharma_pipeline.assets.gold import (
     gold_child_quality_check,
     gold_child_tables,
@@ -10,11 +18,19 @@ from pharma_pipeline.assets.gold import (
     gold_quality_check,
 )
 from pharma_pipeline.assets.silver import silver_postgres_medicines
-from pharma_pipeline.jobs import bronze_job, bronze_map_job, gold_job, silver_job
+from pharma_pipeline.jobs import (
+    bronze_cycle_job,
+    bronze_job,
+    bronze_map_job,
+    bronze_upload_job,
+    gold_job,
+    silver_job,
+)
 from pharma_pipeline.resources import PostgresResource, R2Resource
 from pharma_pipeline.schedules import bronze_crawl_schedule
 from pharma_pipeline.sensors import (
     bronze_automation_sensor,
+    bronze_cycle_sensor,
     gold_automation_sensor,
     r2_shards_sensor,
 )
@@ -23,6 +39,11 @@ defs = Definitions(
     assets=[
         bronze_mapped_urls,
         bronze_r2_partitions,
+        crawled_data_file,
+        raw_data_in_r2,
+        medicines_in_postgres,
+        images_in_r2,
+        partitions_in_r2,
         silver_postgres_medicines,
         gold_medicines,
         gold_child_tables,
@@ -35,6 +56,8 @@ defs = Definitions(
     jobs=[
         bronze_map_job,
         bronze_job,
+        bronze_cycle_job,
+        bronze_upload_job,
         silver_job,
         gold_job,
     ],
@@ -43,6 +66,7 @@ defs = Definitions(
     ],
     sensors=[
         bronze_automation_sensor,
+        bronze_cycle_sensor,
         r2_shards_sensor,
         gold_automation_sensor,
     ],

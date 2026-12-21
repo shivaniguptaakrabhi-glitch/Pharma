@@ -5,6 +5,7 @@ from dagster import AssetSelection, define_asset_job
 from pharma_pipeline.assets.bronze import (
     bronze_mapped_urls,
     bronze_r2_partitions,
+    crawled_data_file,
     images_in_r2,
     medicines_in_postgres,
     partitions_in_r2,
@@ -13,6 +14,7 @@ from pharma_pipeline.assets.bronze import (
 from pharma_pipeline.assets.gold import gold_child_tables, gold_medicines
 from pharma_pipeline.assets.silver import silver_postgres_medicines
 from pharma_pipeline.constants import (
+    BRONZE_CYCLE_JOB_NAME,
     BRONZE_JOB_NAME,
     BRONZE_MAP_JOB_NAME,
     BRONZE_POOL,
@@ -59,5 +61,13 @@ gold_job = define_asset_job(
 bronze_upload_job = define_asset_job(
     name="bronze_upload_job",
     selection=AssetSelection.assets(raw_data_in_r2, medicines_in_postgres, images_in_r2, partitions_in_r2),
+    tags=_BRONZE_JOB_TAGS,
+)
+
+bronze_cycle_job = define_asset_job(
+    name=BRONZE_CYCLE_JOB_NAME,
+    selection=AssetSelection.assets(
+        bronze_mapped_urls, crawled_data_file, raw_data_in_r2, medicines_in_postgres, images_in_r2, partitions_in_r2
+    ),
     tags=_BRONZE_JOB_TAGS,
 )
