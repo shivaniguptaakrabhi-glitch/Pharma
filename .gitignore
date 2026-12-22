@@ -17,6 +17,7 @@ env/
 
 # Dagster
 .dagster_home/
+storage/
 
 # Logs
 *.log
@@ -65,4 +66,6 @@ htmlcov/
 *.tmp
 *.temp
 
+# Temporary Dagster directories
 .tmp_dagster_home*/
+**/.tmp_dagster_home*/
