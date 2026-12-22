@@ -4,8 +4,13 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import logging
+import os
+import tempfile
 from collections import Counter
+from pathlib import Path
+from typing import Iterable
 from urllib.parse import urlparse
 
 from crawl4ai import DomainMapper, DomainMapperConfig
@@ -39,6 +44,46 @@ def filter_mapped_urls(results: list[dict]) -> list[str]:
         seen.add(url)
         kept.append(url)
     return kept
+
+
+def parse_urls_txt(text: str) -> list[str]:
+    """Parse newline-delimited URL text, skipping blanks/comments and filtering /drugs/ & /generics/."""
+    lines = [
+        line.strip()
+        for line in text.splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    return filter_mapped_urls(lines)
+
+
+def load_urls_from_txt(path: Path) -> list[str]:
+    """Read and filter deduplicated /drugs/ & /generics/ URLs from a .txt file."""
+    if not path.is_file():
+        return []
+    return parse_urls_txt(path.read_text(encoding="utf-8", errors="ignore"))
+
+
+def write_urls_txt(path: Path, urls: Iterable[str]) -> Path:
+    """Atomically write filtered URLs (one per line) to `path`."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    cleaned = filter_mapped_urls(list(urls))
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.stem}_", suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fp:
+            if cleaned:
+                fp.write("\n".join(cleaned) + "\n")
+        os.replace(tmp_path, path)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+    return path
+
+
+def compute_urls_sha256(urls: Iterable[str]) -> str:
+    """Canonical order-independent SHA-256 hash of a filtered URL set."""
+    canonical = sorted(set(filter_mapped_urls(list(urls))))
+    return hashlib.sha256("\n".join(canonical).encode("utf-8")).hexdigest()
 
 
 async def map_required_urls(

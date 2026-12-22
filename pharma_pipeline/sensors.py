@@ -32,8 +32,8 @@ from dagster import (
     sensor,
 )
 
-from bronze.cycle import load_cycle, parse_iso
-from pharma_pipeline.assets.bronze import bronze_r2_partitions
+from bronze.cycle import cycle_path, load_cycle, parse_iso
+from pharma_pipeline.assets.bronze import _restore_file_from_r2, bronze_r2_partitions
 from pharma_pipeline.assets.gold import gold_child_tables, gold_medicines
 from pharma_pipeline.constants import (
     BRONZE_CYCLE_JOB_NAME,
@@ -286,13 +286,14 @@ def decide_cycle(state: dict | None, now: datetime, *, interval_days: float, ref
         "cycle also re-crawls URLs that were crawled before. Turn it on after the test run succeeded."
     ),
 )
-def bronze_cycle_sensor(context: SensorEvaluationContext):
+def bronze_cycle_sensor(context: SensorEvaluationContext, r2:R2Resource):
     active = context.instance.get_runs(
         filters=RunsFilter(job_name=BRONZE_CYCLE_JOB_NAME, statuses=_ACTIVE_RUN_STATUSES), limit=1
     )
     if active:
         return SensorResult(skip_reason="A cycle is running.")
-
+    
+    _restore_file_from_r2(cycle_path(), r2, "cycle_state.json")
     now = datetime.now(timezone.utc)
     start, full_refresh, reason = decide_cycle(
         load_cycle(),
@@ -320,7 +321,7 @@ bronze_automation_sensor = AutomationConditionSensorDefinition(
     name="bronze_automation_sensor",
     target=AssetSelection.assets(bronze_r2_partitions),
     minimum_interval_seconds=30,
-    default_status=DefaultSensorStatus.STOPPED,  # her own crawl would overwrite part_XX.json; start it manually if wanted
+    default_status=DefaultSensorStatus.RUNNING,  # her own crawl would overwrite part_XX.json; start it manually if wanted
     description="Launches all 10 Bronze crawl partitions whenever mapped URLs update.",
 )
 

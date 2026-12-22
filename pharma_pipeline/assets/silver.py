@@ -27,9 +27,8 @@ from dagster import (
     asset,
 )
 from dlt.pipeline.exceptions import PipelineStepFailed
-
+from pharma_pipeline.assets.bronze import partitions_in_r2
 from pharma_pipeline.constants import (
-    BRONZE_PARTITIONS_ASSET_KEY,
     POSTGRES_POOL,
     SHARDS_PARTITIONS,
     SILVER_ASSET_KEY,
@@ -87,7 +86,7 @@ def _as_failure(exc: BaseException, shard_id: str) -> Failure | None:
 @asset(
     group_name="silver",
     key=SILVER_ASSET_KEY,
-    deps=[BRONZE_PARTITIONS_ASSET_KEY],
+    deps=[partitions_in_r2],
     partitions_def=SHARDS_PARTITIONS,
     check_specs=[
         AssetCheckSpec(

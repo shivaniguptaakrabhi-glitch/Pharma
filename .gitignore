@@ -65,4 +65,4 @@ htmlcov/
 *.tmp
 *.temp
 
-.tmp_dagster_home/
+.tmp_dagster_home*/
