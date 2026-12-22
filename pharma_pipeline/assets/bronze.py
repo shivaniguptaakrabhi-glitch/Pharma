@@ -25,6 +25,9 @@ from dagster import (
     RetryPolicy,
     asset,
 )
+from pharma_pipeline.constants import POSTGRES_POOL
+from bronze.cycle import seed_state_from_urls
+from bronze.r2_upload import read_records
 
 from bronze.crawler import run_mapped_crawl, run_urls
 from bronze.cycle import (
@@ -39,6 +42,7 @@ from bronze.cycle import (
     repair_json_array,
     set_stage,
     start_cycle,
+    done_urls,
 )
 from bronze.mapper import (
     DEFAULT_CONCURRENCY,
@@ -58,6 +62,7 @@ from bronze.r2_upload import (
     upload_images_to_s3,
     upload_raw_html_to_s3,
 )
+
 from pharma_pipeline.constants import (
     BRONZE_MAPPED_URLS_ASSET_KEY,
     BRONZE_PARTITIONS_ASSET_KEY,
@@ -142,6 +147,40 @@ def _load_cached_mapped_urls(out: Path, r2: R2Resource) -> tuple[list[str] | Non
         if code in _MISSING_R2_CODES:
             return None, None, "live_domain_mapper"
         raise
+    
+def _state_r2_key(r2: R2Resource, name: str) -> str:
+    return f"{r2.resolved_prefix()}/_state/{name}"
+
+
+def _backup_file_to_r2(local_path: Path, r2: R2Resource, name: str) -> None:
+    if local_path.is_file():
+        upload_file_to_s3(local_path, r2.bucket_name, _state_r2_key(r2, name), s3_client=r2.get_client())
+
+
+def _restore_file_from_r2(local_path: Path, r2: R2Resource, name: str) -> bool:
+    if local_path.is_file():
+        return False
+    try:
+        local_path.parent.mkdir(parents=True, exist_ok=True)
+        r2.get_client().download_file(r2.bucket_name, _state_r2_key(r2, name), str(local_path))
+        return True
+    except botocore.exceptions.ClientError as exc:
+        if str(exc.response.get("Error", {}).get("Code", "")) in _MISSING_R2_CODES:
+            return False
+        raise
+
+
+def _seed_db_from_r2_partitions(db: Path, r2: R2Resource) -> int:
+    s3 = r2.get_client()
+    urls: list[str] = []
+    for shard_id in SHARDS_PARTITIONS.get_partition_keys():
+        key = r2.shard_json_key(shard_id)
+        try:
+            urls.extend(str(rec["source_url"]) for rec in read_records(s3, r2.bucket_name, key) if rec.get("source_url"))
+        except botocore.exceptions.ClientError as exc:
+            if str(exc.response.get("Error", {}).get("Code", "")) not in _MISSING_R2_CODES:
+                raise
+    return seed_state_from_urls(db, urls) if urls else 0
 
 
 class BronzeMapConfig(Config):
@@ -169,7 +208,7 @@ class BronzeCrawlConfig(Config):
     upload_to_r2: bool = True
     use_cached_mapped_urls: bool = True
     reset_state: bool = False
-    resume_existing: bool = False
+    resume_existing: bool = True
     map_source: str = DEFAULT_SOURCE
     map_concurrency: int = DEFAULT_CONCURRENCY
     map_timeout: int = DEFAULT_SOURCE_TIMEOUT
@@ -456,12 +495,11 @@ def _nothing_to_do(context: AssetExecutionContext, step: str) -> MaterializeResu
         "new dated file output/1mg_data_<date>.json and downloads the product images. Stops cleanly on an anti-bot page."
     ),
 )
-def crawled_data_file(context: AssetExecutionContext, config: CycleCrawlConfig) -> MaterializeResult:
+def crawled_data_file(context: AssetExecutionContext, config: CycleCrawlConfig, r2: R2Resource) -> MaterializeResult:
     out = _output_dir()
-    manifest = out / "mapped_urls.json"
-    if not manifest.is_file():
-        raise Failure("output/mapped_urls.json is missing: run bronze_mapped_urls first.", allow_retries=False)
-    urls, _ = _parse_mapped_payload(json.loads(manifest.read_text(encoding="utf-8")))
+    urls, _, _ = _load_cached_mapped_urls(out, r2)
+    if urls is None:
+        raise Failure("mapped_urls.json is missing locally and in R2: run bronze_mapped_urls first.", allow_retries=False)
 
     cycle = ensure_cycle(out)
     data_file = Path(cycle["data_file"])
@@ -471,7 +509,10 @@ def crawled_data_file(context: AssetExecutionContext, config: CycleCrawlConfig) 
         if Path(leftover).is_file() and repair_json_array(Path(leftover)):
             context.log.warning("Repaired the unfinished data file %s", leftover)
 
+    _restore_file_from_r2(out / "crawl_state.sqlite", r2, "crawl_state.sqlite")
     state_db, seeded = ensure_state_db(out)
+    if seeded == 0 and not done_urls(state_db):
+        seeded = _seed_db_from_r2_partitions(state_db, r2)
     stale = 0
     if cycle.get("full_refresh") and not cycle.get("stages", {}).get("refresh", {}).get("marked"):
         stale = mark_all_stale(state_db)  # once per cycle: a retry of this step must continue, not start over
@@ -484,21 +525,28 @@ def crawled_data_file(context: AssetExecutionContext, config: CycleCrawlConfig) 
         context.log.info("Skipping %d pages that answered 'not found' in the last %g days.", len(dead), _skip_dead_days())
 
     with _logs_to_dagster(context, "bronze.crawler"):
-        result = asyncio.run(
-            run_urls(
-                urls=urls,
-                output_path=data_file,
-                state_db=state_db,
-                concurrency=config.concurrency,
-                limit=config.limit,
-                delay=config.delay,
-                retries=config.retries,
-                fmt="json",
-                images_dir=(out / "images") if config.download_images else None,
-                html_dir=(out / "raw") if config.save_html else None,
+        try:
+            result = asyncio.run(
+                run_urls(
+                    urls=urls,
+                    output_path=data_file,
+                    state_db=state_db,
+                    concurrency=config.concurrency,
+                    limit=config.limit,
+                    delay=config.delay,
+                    retries=config.retries,
+                    fmt="json",
+                    images_dir=(out / "images") if config.download_images else None,
+                    html_dir=(out / "raw") if config.save_html else None,
+                )
             )
-        )
-
+        finally:
+            if data_file.is_file() and data_file.stat().st_size > 16:
+                add_pending_file(data_file, out=out)
+            _backup_file_to_r2(state_db, r2, "crawl_state.sqlite")
+            _backup_file_to_r2(out / "cycle_state.json", r2, "cycle_state.json")
+            
+            
     records = int(result.get("ok", 0))
     blocked = bool(result.get("blocked_captcha"))
     complete = (not blocked) and config.limit is None
@@ -538,6 +586,8 @@ def crawled_data_file(context: AssetExecutionContext, config: CycleCrawlConfig) 
     description="upload_data_batches(): the crawled data file(s) -> gzip batches in R2 (<prefix>/raw/).",
 )
 def raw_data_in_r2(context: AssetExecutionContext, config: RawUploadConfig) -> MaterializeResult:
+    if config.data_file:
+        add_pending_file(config.data_file, out=_output_dir())
     files = _files_for_upload(config.data_file)
     if not files:
         return _nothing_to_do(context, "raw_data_in_r2")
@@ -556,6 +606,7 @@ def raw_data_in_r2(context: AssetExecutionContext, config: RawUploadConfig) -> M
 @asset(
     group_name="bronze_upload",
     deps=[raw_data_in_r2],
+    pool=POSTGRES_POOL,
     kinds={"python", "postgres"},
     description="load_medicines_to_postgres(): the crawled data file(s) -> medicines table in Postgres.",
 )
@@ -580,6 +631,7 @@ def medicines_in_postgres(context: AssetExecutionContext, config: RawUploadConfi
 @asset(
     group_name="bronze_upload",
     deps=[medicines_in_postgres],
+    pool=POSTGRES_POOL,
     kinds={"python", "r2"},
     description="backfill_images(): product images -> R2 (<prefix>/images/) and image_key in Postgres.",
 )
@@ -604,10 +656,11 @@ def images_in_r2(context: AssetExecutionContext, config: ImageBackfillConfig) ->
         "the cycle. Triggers Silver."
     ),
 )
-def partitions_in_r2(context: AssetExecutionContext) -> MaterializeResult:
+def partitions_in_r2(context: AssetExecutionContext, r2: R2Resource) -> MaterializeResult:
     out = _output_dir()
     if not cycle_pending_files(out):
         finish_cycle(out)
+        _backup_file_to_r2(out / "cycle_state.json", r2, "cycle_state.json")
         return _nothing_to_do(context, "partitions_in_r2")
     try:
         with _r2_logs_to_dagster(context):
@@ -616,5 +669,6 @@ def partitions_in_r2(context: AssetExecutionContext) -> MaterializeResult:
         raise _as_failure(exc) from exc
     set_stage("partitions", out=out, uploaded=bool(uploaded))
     finish_cycle(out)
+    _backup_file_to_r2(out / "cycle_state.json", r2, "cycle_state.json")
     context.log.info("Cycle finished. Silver starts when R2 shows the new partition files.")
     return MaterializeResult(metadata={"partitions_uploaded": MetadataValue.bool(bool(uploaded))})

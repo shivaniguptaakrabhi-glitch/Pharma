@@ -105,9 +105,10 @@ def start_cycle(full_refresh: bool = False, out: Path | None = None) -> dict[str
     previous = load_cycle(out) or {}
     now = _now()
     carried = [f for f in previous.get("pending_files", []) if Path(f).is_file()]
-    last_full_refresh = previous.get("last_full_refresh_at")
-    if last_full_refresh is None and not previous:
-        last_full_refresh = _baseline_refresh_time(out)  # first cycle ever: what is already crawled is the baseline
+    prev_file = previous.get("data_file")
+    if prev_file and prev_file not in carried and Path(prev_file).is_file() and Path(prev_file).stat().st_size > 16:
+        carried.append(prev_file)
+    last_full_refresh = previous.get("last_full_refresh_at")  # first cycle ever: what is already crawled is the baseline
     stamp = now.strftime("%Y%m%d_%H%M%S")
     data_file = str(out / f"1mg_data_{stamp}.json")
     n = 1
@@ -243,6 +244,28 @@ def iter_source_urls(files: Iterable[Path]) -> Iterable[str]:
                 if url:
                     yield str(url)
 
+
+def seed_state_from_urls(db: Path, urls: Iterable[str]) -> int:
+    conn = _connect_state(db)
+    n = 0
+    try:
+        now = _now().timestamp()
+        batch: list[tuple[str, str, int, float]] = []
+        for url in urls:
+            if not url:
+                continue
+            batch.append((str(url), "ok", 200, now))
+            if len(batch) >= 5000:
+                conn.executemany("INSERT OR IGNORE INTO crawl_status VALUES (?, ?, ?, ?)", batch)
+                n += len(batch)
+                batch = []
+        if batch:
+            conn.executemany("INSERT OR IGNORE INTO crawl_status VALUES (?, ?, ?, ?)", batch)
+            n += len(batch)
+        conn.commit()
+    finally:
+        conn.close()
+    return n
 
 def seed_state_from_files(db: Path, files: list[Path]) -> int:
     """If the progress file is missing, rebuild it from data files already crawled, so nothing is crawled twice."""

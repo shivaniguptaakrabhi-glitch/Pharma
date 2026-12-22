@@ -251,6 +251,17 @@ ORDER BY medicine_id
 """
 
 
+def _connect_db(connect_timeout: int = 15, application_name: str | None = None):
+    import psycopg2
+
+    kwargs = {"connect_timeout": connect_timeout}
+    if application_name:
+        kwargs["application_name"] = application_name
+    dsn = os.getenv("DATABASE_URL")
+    if dsn:
+        return psycopg2.connect(dsn, **kwargs)
+    return psycopg2.connect(**_db_config(), **kwargs)
+
 def _db_config() -> dict:
     return dict(
         host=os.environ["PG_HOST"],
@@ -280,8 +291,7 @@ def _read_image(local_path, url, project_root: Path):
     return None
 
 
-def _backfill_one(row, s3, bucket: str, db: dict, public_base: str, project_root: Path, images_prefix: str):
-    import psycopg2
+def _backfill_one(row, s3, bucket: str, public_base: str, project_root: Path, images_prefix: str):
 
     medicine_id, src_id, local_path, url = row
     try:
@@ -302,13 +312,13 @@ def _backfill_one(row, s3, bucket: str, db: dict, public_base: str, project_root
         if head["ContentLength"] != len(body):
             raise RuntimeError("size mismatch after upload")
 
-        conn = psycopg2.connect(**db)
+        conn = _connect_db()
         try:
             with conn:
                 with conn.cursor() as cur:
                     cur.execute(
                         "UPDATE medicines SET image_key = %s, r2_image_url = %s WHERE medicine_id = %s",
-                        (key, f"{public_base}/{key}", medicine_id),
+                        (key, f"{public_base}/{key}" if public_base else None, medicine_id),
                     )
                     if cur.rowcount != 1:
                         raise RuntimeError("DB row not updated")
@@ -334,18 +344,16 @@ def backfill_images(
     images_prefix: str = IMAGES_PREFIX,
 ) -> dict[str, int]:
     """Upload the image of every `medicines` row without image_key, then store image_key in Postgres."""
-    import psycopg2
 
     bucket = bucket or default_bucket()
     if not bucket:
         raise R2PipelineError("Missing bucket: set R2_BUCKET_NAME (or R2_API_ENDPOINT) in .env")
     s3 = s3_client if s3_client is not None else get_s3_client()
-    db = _db_config()
-    public_base = os.environ["R2_PUBLIC_BASE_URL"].rstrip("/")
-    project_root = Path(os.environ.get("PROJECT_ROOT", "."))
+    public_base = os.getenv("R2_PUBLIC_BASE_URL", "").rstrip("/")
+    project_root = Path(os.getenv("PROJECT_ROOT", "."))
 
     sql = _BACKFILL_SQL + (f" LIMIT {int(limit)}" if limit else "")
-    conn = psycopg2.connect(**db)
+    conn = _connect_db()
     try:
         with conn.cursor() as cur:
             cur.execute(sql)
@@ -357,7 +365,7 @@ def backfill_images(
     stats: dict[str, int] = {}
 
     def work(row):
-        return _backfill_one(row, s3, bucket, db, public_base, project_root, images_prefix)
+        return _backfill_one(row, s3, bucket, public_base, project_root, images_prefix)
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
         for i, (mid, status) in enumerate(pool.map(work, rows), 1):
@@ -609,6 +617,23 @@ def iter_remote_lines(s3, bucket: str, key: str):
                     "or use no_merge / --no-merge to replace the partition."
                 )
             yield line
+            
+def iter_base_lines(s3, args, build_dir: Path, i: int, dest: str):
+    """Old records of partition i: from the local copy if it matches R2 exactly, else streamed from R2."""
+    local = build_dir / f"part_{i:02d}.json"
+    if local.is_file() and local.stat().st_size == remote_size(s3, args.bucket, dest):
+        logger.info("part_%02d: using local copy (same size as R2)", i)
+        with open(local, "r", encoding="utf-8-sig") as text:
+            for line_number, line in enumerate(text, 1):
+                line = line.strip().rstrip(",").strip()
+                if not line or line in ("[", "]"):
+                    continue
+                if not line.startswith("{"):
+                    raise R2PipelineError(f"{local}, line {line_number}: not one record per line.")
+                yield line
+    else:
+        logger.info("part_%02d: local copy missing or differs from R2, streaming from R2", i)
+        yield from iter_remote_lines(s3, args.bucket, dest)
 
 
 def merge_partition(s3, args, build_dir: Path, i: int, new_ids: set[str]):
@@ -629,7 +654,7 @@ def merge_partition(s3, args, build_dir: Path, i: int, new_ids: set[str]):
             first = False
 
         if not args.no_merge:
-            for line in iter_remote_lines(s3, args.bucket, dest):
+            for line in iter_base_lines(s3, args, build_dir, i, dest):
                 if new_ids and str(json.loads(line).get("medicine_id") or "").strip() in new_ids:
                     replaced += 1
                     continue
@@ -1010,14 +1035,26 @@ def load_medicines_to_postgres(
         logger.info("DRY RUN (nothing written) %s", stats)
         return stats
 
-    import psycopg2
 
-    conn = psycopg2.connect(**_db_config(), connect_timeout=15, application_name="pharma_pipeline")
+    conn = _connect_db(application_name="pharma_pipeline")
     try:
         with conn.cursor() as cur:
             cur.execute(_MEDICINES_LOCK)
             if not cur.fetchone()[0]:
                 raise PostgresLoadError("Another medicines loader is already running.")
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS medicines (
+                    medicine_id       TEXT PRIMARY KEY,
+                    medicine_name     TEXT,
+                    brand_name        TEXT,
+                    medicine_type     TEXT,
+                    mrp               TEXT,
+                    product_image_url TEXT,
+                    image_key         TEXT,
+                    r2_image_url      TEXT,
+                    raw_data          JSONB NOT NULL
+                )        
+                """)
         conn.commit()
 
         batch: dict[str, tuple] = {}
@@ -1117,7 +1154,6 @@ def main(argv: list[str] | None = None) -> None:
             print(presign(args.key))
     except R2PipelineError as exc:
         raise SystemExit(str(exc))
-
 
 if __name__ == "__main__":
     main()

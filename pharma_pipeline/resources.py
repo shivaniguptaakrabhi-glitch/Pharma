@@ -11,7 +11,7 @@ import boto3
 from botocore.config import Config
 from dagster import ConfigurableResource, EnvVar
 
-DEFAULT_PREFIX = "tata-1mg"
+DEFAULT_PREFIX = "1mg"
 
 
 def _pick(explicit: str, *env_names: str) -> str:
