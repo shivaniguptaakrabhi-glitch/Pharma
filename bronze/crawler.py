@@ -349,7 +349,12 @@ async def run_urls(
                 results = await asyncio.gather(*(worker(u) for u in chunk), return_exceptions= True, )
                 now_ts = time.time()
 
-                for u, status, code, record in results:
+                for res in results:
+                    if isinstance(res,Exception):
+                        logger.warning("Worker exception: %s", res)
+                        counts["other"] +=1
+                        continue
+                    u, status, code, record = res
                     conn.execute(
                         "INSERT OR REPLACE INTO crawl_status (url, status, http_status, updated_at) VALUES (?, ?, ?, ?)",
                         (u, status, code, now_ts),

@@ -279,7 +279,7 @@ def decide_cycle(state: dict | None, now: datetime, *, interval_days: float, ref
 @sensor(
     job=bronze_cycle_job,
     minimum_interval_seconds=300,
-    default_status=DefaultSensorStatus.STOPPED,
+    default_status=DefaultSensorStatus.RUNNING,
     description=(
         "Starts bronze_cycle_job (map -> crawl -> R2 -> Postgres -> images -> partitions) when Dagster starts and "
         "whenever the last cycle is older than PHARMA_CYCLE_INTERVAL_DAYS (7). Every PHARMA_FULL_REFRESH_DAYS (30) the "
@@ -321,7 +321,7 @@ bronze_automation_sensor = AutomationConditionSensorDefinition(
     name="bronze_automation_sensor",
     target=AssetSelection.assets(bronze_r2_partitions),
     minimum_interval_seconds=30,
-    default_status=DefaultSensorStatus.RUNNING,  # her own crawl would overwrite part_XX.json; start it manually if wanted
+    default_status=DefaultSensorStatus.STOPPED,  # her own crawl would overwrite part_XX.json; start it manually if wanted
     description="Launches all 10 Bronze crawl partitions whenever mapped URLs update.",
 )
 

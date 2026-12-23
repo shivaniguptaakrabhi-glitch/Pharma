@@ -136,3 +136,11 @@ def test_repair_json_array_closes_truncated_file(tmp_path: Path):
 
     # Already closed file returns False
     assert repair_json_array(p) is False
+
+def test_start_cycle_carries_interrupted_data_file_without_pending_entry(tmp_path: Path):
+    c1 = start_cycle(out=tmp_path)
+    f1 = Path(c1["data_file"])
+    f1.write_text('[{"medicine_id": "1"}]\n', encoding="utf-8")  # written, but not added to pending_files yet
+
+    c2 = start_cycle(out=tmp_path)
+    assert c2["pending_files"] == [str(f1)]

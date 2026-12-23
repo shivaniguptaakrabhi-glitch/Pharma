@@ -107,7 +107,7 @@ def start_cycle(full_refresh: bool = False, out: Path | None = None) -> dict[str
     carried = [f for f in previous.get("pending_files", []) if Path(f).is_file()]
     prev_file = previous.get("data_file")
     if previous.get("status") == "running":
-        prev_file = previous.get("date_file")
+        prev_file = previous.get("data_file")
         if prev_file and prev_file not in carried and Path(prev_file).is_file() and Path(prev_file).stat().st_size > 16:
             carried.append(prev_file)
     last_full_refresh = previous.get("last_full_refresh_at") 
