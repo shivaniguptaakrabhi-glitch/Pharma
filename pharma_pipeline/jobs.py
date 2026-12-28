@@ -11,6 +11,7 @@ from pharma_pipeline.assets.bronze import (
     partitions_in_r2,
     raw_data_in_r2,
 )
+from pharma_pipeline.assets.abdm import abdm_in_postgres, abdm_raw_in_r2, silver_abdm_tables
 from pharma_pipeline.assets.gold import gold_child_tables, gold_medicines
 from pharma_pipeline.assets.silver import silver_postgres_medicines
 from pharma_pipeline.constants import (
@@ -70,4 +71,10 @@ bronze_cycle_job = define_asset_job(
         bronze_mapped_urls, crawled_data_file, raw_data_in_r2, medicines_in_postgres, images_in_r2, partitions_in_r2
     ),
     tags=_BRONZE_JOB_TAGS,
+)
+
+abdm_job = define_asset_job(
+    name="abdm_job",
+    selection=AssetSelection.assets(abdm_raw_in_r2, abdm_in_postgres, silver_abdm_tables),
+    tags=_POSTGRES_JOB_TAGS,
 )

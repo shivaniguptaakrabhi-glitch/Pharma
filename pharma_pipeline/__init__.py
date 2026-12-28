@@ -34,7 +34,8 @@ from pharma_pipeline.sensors import (
     gold_automation_sensor,
     r2_shards_sensor,
 )
-
+from pharma_pipeline.assets.abdm import abdm_in_postgres, abdm_raw_in_r2, silver_abdm_tables
+from pharma_pipeline.jobs import abdm_job
 defs = Definitions(
     assets=[
         bronze_mapped_urls,
@@ -47,6 +48,9 @@ defs = Definitions(
         silver_postgres_medicines,
         gold_medicines,
         gold_child_tables,
+        abdm_raw_in_r2,
+        abdm_in_postgres,
+        silver_abdm_tables,
     ],
     asset_checks=[gold_quality_check, gold_child_quality_check],
     resources={
@@ -60,6 +64,7 @@ defs = Definitions(
         bronze_upload_job,
         silver_job,
         gold_job,
+        abdm_job
     ],
     schedules=[
         bronze_crawl_schedule,

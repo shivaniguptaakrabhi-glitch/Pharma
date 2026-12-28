@@ -69,3 +69,11 @@ htmlcov/
 # Temporary Dagster directories
 .tmp_dagster_home*/
 **/.tmp_dagster_home*/
+
+*.sqlite
+*.log
+audit_*.txt
+
+# ABDM data files (large, and covered by the dataset's licence)
+CommonDrugCodesForIndia_FlatFilePackage/*Master.txt
+*.zip
