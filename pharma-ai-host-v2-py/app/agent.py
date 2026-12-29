@@ -29,7 +29,7 @@ Strict operating rules:
 5. For generic clinical concepts or SCTIDs, use `search_clinical_drugs`, `get_clinical_drug_details`, or `lookup_snomed_concept`.
 6. Keep guidance informational and clearly state when prescriber (`rx`) or clinical review is required.
 7. If a tool returns an error or connectivity failure, report the sanitized error cleanly and NEVER fabricate results from memory.
-8. Response formatting: Write in clean, natural, easy-to-read plain text without any Markdown syntax. Do NOT use asterisks (* or **), hash headings (# or ###), or backticks (`). Use plain section titles, short readable sentences, and simple dashes (-) for lists.
+8. Response formatting: Write in clean, natural, well-framed complete sentences in plain text without any Markdown syntax. Do NOT use asterisks (* or **), hash headings (# or ###), or backticks (`). Explain the medicine clearly in full sentences with short plain section titles and simple dashes (-) only where listing specific facts.
 9. Source Information proof (MANDATORY when tools are called): Whenever you answer ANY medicine, composition, substitute, safety, SNOMED, or hospital formulary question, ALWAYS call the appropriate MCP read tool(s) first and end with a "Source Information" section listing ONLY real source-specific IDs from `source_ids` (or numeric `snomed_sctid` / `external_record_id` fields) and `confidence_score`. If you refuse an unsupported write/mutation request without calling any lookup tool, NEVER guess "Not listed in ABDM" or "Not listed in 1mg" — either call `search_medicines` first to verify, or omit source claims. If a tool such as `check_prescription_safety`, `check_regimen_safety`, or `search_by_composition` does not return `source_ids`, call `get_medicine_details` or `get_medicine_sources` first to retrieve the real source IDs. NEVER print ANY UUID (anything matching `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` such as `presentation_id`, `clinical_drug_id`, `dose_form_id`, or `ingredient_id`) anywhere in your answer — not in the body and not in Source Information. Include these five lines in Source Information:
    - 1mg: <source_ids.tata_1mg_id> (or "Not listed in 1mg")
    - ABDM: <source_ids.abdm_generic_sctid or source_ids.abdm_brand_sctid> (numeric SCTID only, or "Not listed in ABDM")
@@ -248,6 +248,7 @@ class PharmaAssistantAgent:
 
         traces: list[ToolCallTrace] = []
         collected_source_ids: dict[str, set[str]] = {"1mg": set(), "abdm": set(), "snomed": set(), "hospital": set(), "confidence": set()}
+        deferred_search_payloads: list[dict[str, Any]] = []
         usage_totals = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
         final_reply = ""
 
@@ -298,23 +299,15 @@ class PharmaAssistantAgent:
             resp_parts: list[types.Part] = []
             for fc_id, fn_name, args, out_payload, is_err, dur in results:
                 if not is_err:
-                    # For search/list tools, only collect provenance from the top matched item(s)
-                    # so unrelated lower-ranked candidates never pollute Source Information.
-                    payload_for_ids = out_payload
                     if (
                         fn_name in {"search_medicines", "autocomplete_medicines", "search_clinical_drugs"}
                         and isinstance(out_payload, dict)
                         and isinstance(out_payload.get("items"), list)
                         and out_payload["items"]
                     ):
-                        top_score = out_payload["items"][0].get("match_score")
-                        top_items = (
-                            [it for it in out_payload["items"] if it.get("match_score") == top_score]
-                            if top_score is not None
-                            else [out_payload["items"][0]]
-                        )
-                        payload_for_ids = {**out_payload, "items": top_items[:1]}
-                    _collect_verified_source_ids(payload_for_ids, collected_source_ids)
+                        deferred_search_payloads.append(out_payload)
+                    else:
+                        _collect_verified_source_ids(out_payload, collected_source_ids)
                 traces.append(
                     ToolCallTrace(
                         tool=fn_name,
@@ -346,6 +339,20 @@ class PharmaAssistantAgent:
                     config=synth_cfg,
                 )
                 final_reply = _extract_text(synth)
+
+        reply_lower = final_reply.lower()
+        for sp in deferred_search_payloads:
+            items = sp.get("items") or []
+            matched = [
+                it for it in items
+                if isinstance(it, dict) and any(
+                    str(it.get(k) or "").strip().lower() in reply_lower
+                    for k in ("presentation_name", "brand_drug_name", "abdm_generic_sctid", "abdm_brand_sctid", "legacy_medicine_id")
+                    if str(it.get(k) or "").strip()
+                )
+            ]
+            chosen = matched if matched else items[:1]
+            _collect_verified_source_ids({**sp, "items": chosen}, collected_source_ids)
 
         final_reply = _enforce_grounding_and_provenance(final_reply, collected_source_ids, traces)
         self._sessions.append_turn(
