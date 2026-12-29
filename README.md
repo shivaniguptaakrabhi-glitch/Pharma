@@ -23,7 +23,6 @@ Unified Medicine Intelligence Platform combining the **Dagster + `dlt` Data Pipe
 - **[pharma-dagster-pipeline Architecture](pharma-dagster-pipeline/docs/ARCHITECTURE.md)** & **[Decisions](pharma-dagster-pipeline/docs/DECISIONS.md)** — Pipeline-specific Dagster & `dlt` diagrams and decisions
 - **[Bronze-to-Gold Replay & Rollback Runbook](docs/RUNBOOK_REPLAY_AND_ROLLBACK.md)** — Operational replay, quarantine recovery, and rollback procedures
 - **[Gemini & Claude MCP Setup Guide](docs/GEMINI_AND_CLAUDE_MCP_SETUP.md)** — Connecting external Gemini CLI and Claude MCP clients securely
-- **[Pipeline Presentation](docs/PHARMA_PIPELINE_PRESENTATION.md)** — High-level overview
 
 ---
 

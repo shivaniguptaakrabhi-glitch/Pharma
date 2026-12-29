@@ -17,7 +17,6 @@ flowchart TB
 
     subgraph Bronze["2. Bronze Layer (Immutable Snapshots)"]
         R2["Cloudflare R2 (partitions/, abdm/raw/, hospital/raw/)"]
-        ABRAW["PostgreSQL abdm.* (COPY bulk tables)"]
     end
 
     subgraph Silver["3. Silver Layer (dlt + Quality Gates)"]
@@ -48,7 +47,7 @@ flowchart TB
     end
 
     MG --> R2 --> SVMG --> CAN
-    ABDM --> R2 --> ABRAW --> SVAB --> CAN
+    ABDM --> R2 --> SVAB --> CAN
     HOSP --> R2 --> SVHS --> RLS
     SVMG --> PROV
     SVMG --> CLIN
@@ -73,7 +72,7 @@ flowchart TD
     BCJ --> R2S["r2_shards_sensor (ETag check per part_01..10)"]
     R2S --> SPM["silver_postgres_medicines (POSTGRES_POOL)"]
 
-    ABJ["abdm_job: abdm_raw_in_r2 -> abdm_in_postgres -> silver_abdm_tables"]
+    ABJ["abdm_job: abdm_raw_in_r2 -> silver_abdm_tables"]
     HSJ["hospital_job: hospital_raw_in_r2 -> silver_hospital_tables"]
 
     SPM -->|"AllPartitionMapping"| GM["gold_medicines"]

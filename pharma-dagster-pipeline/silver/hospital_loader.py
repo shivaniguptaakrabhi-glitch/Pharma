@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from collections import deque
 import logging
 import os
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 from uuid import UUID
 
 import dlt
@@ -15,10 +16,28 @@ from dotenv import load_dotenv
 from bronze.hospital_ingest import iter_hospital_raw_records
 from silver.hospital_normalize import normalize_hospital_record
 from silver.pg_ops import _SilverDb, configure_dlt_postgres_env
+from silver.recovery import _abort_pending_packages
 from silver.schema_hints import DEFAULT_MAX_ERROR_RATE, SilverQualityGateError
 
 load_dotenv()
 logger = logging.getLogger(__name__)
+
+
+def _unwrap_quality_gate(exc: BaseException) -> SilverQualityGateError | None:
+    queue: deque[BaseException] = deque([exc])
+    seen: set[int] = set()
+    while queue:
+        cur = queue.popleft()
+        if id(cur) in seen:
+            continue
+        seen.add(id(cur))
+        if isinstance(cur, SilverQualityGateError):
+            return cur
+        for attr in ("exception", "__cause__", "__context__"):
+            nxt = getattr(cur, attr, None)
+            if isinstance(nxt, BaseException) and id(nxt) not in seen:
+                queue.append(nxt)
+    return None
 
 
 def run_hospital_silver(
@@ -30,40 +49,26 @@ def run_hospital_silver(
     pg_dsn: str | None = None,
     silver_schema: str = "silver_hospital",
     max_error_rate: float = DEFAULT_MAX_ERROR_RATE,
+    batch_size: int = 5000,
+    loader_file_format: str | None = "csv",
 ) -> dict[str, Any]:
-    """Normalize and load one tenant's hospital formulary file into `silver_hospital.*` via dlt."""
+    """Normalize and stream one tenant's hospital formulary file into `silver_hospital.*` via dlt."""
     dsn = configure_dlt_postgres_env(pg_dsn)
     if not dsn:
         raise ValueError("DATABASE_URL or pg_dsn is required for Hospital Silver load.")
+    if batch_size < 1:
+        raise ValueError("batch_size must be >= 1")
     clean_tenant_id = str(UUID(str(tenant_id).strip()))
 
-    records: list[dict[str, Any]] = []
     quarantine: list[dict[str, Any]] = []
-    total_read = 0
-
-    for raw in iter_hospital_raw_records(file_path):
-        total_read += 1
-        try:
-            records.append(normalize_hospital_record(raw, default_tenant_id=clean_tenant_id))
-        except Exception as exc:
-            quarantine.append(
-                {
-                    "tenant_id": str(raw.get("tenant_id") or clean_tenant_id),
-                    "local_drug_code": str(raw.get("local_drug_code") or raw.get("local_code") or "") or None,
-                    "error_message": str(exc),
-                    "raw_payload": dict(raw),
-                }
-            )
-
-    error_rate = round(len(quarantine) / max(total_read, 1), 6)
     stats: dict[str, Any] = {
         "silver_schema": silver_schema,
         "tenant_id": clean_tenant_id,
         "tenant_code": tenant_code.strip().lower(),
-        "records_read": total_read,
-        "valid_records": len(records),
-        "quarantined": len(quarantine),
-        "error_rate": error_rate,
+        "records_read": 0,
+        "valid_records": 0,
+        "quarantined": 0,
+        "error_rate": 0.0,
     }
 
     with _SilverDb(dsn, f"{silver_schema}_{clean_tenant_id}") as lock_db:
@@ -77,18 +82,6 @@ def run_hospital_silver(
             pipelines_dir=pipelines_dir,
         )
 
-        if total_read == 0 or (max_error_rate is not None and error_rate > max_error_rate):
-            if quarantine:
-                @dlt.resource(name="hospital_quarantine", write_disposition="append", columns={"raw_payload": {"data_type": "json"}})
-                def _q_only():
-                    yield from quarantine
-
-                pipeline.run([_q_only])
-            raise SilverQualityGateError(
-                f"Hospital Silver quality gate failed: read={total_read} quarantined={len(quarantine)} error_rate={error_rate}",
-                stats=stats,
-            )
-
         tenant_row = {
             "tenant_id": clean_tenant_id,
             "tenant_code": tenant_code.strip().lower(),
@@ -96,7 +89,7 @@ def run_hospital_silver(
         }
 
         @dlt.resource(name="hospital_tenants", write_disposition="merge", primary_key="tenant_id")
-        def r_tenants():
+        def r_tenants() -> Iterator[dict[str, Any]]:
             yield tenant_row
 
         @dlt.resource(
@@ -129,18 +122,54 @@ def run_hospital_silver(
                 "row_hash": {"data_type": "text"},
             },
         )
-        def r_formulary():
-            yield from records
+        def r_formulary() -> Iterator[list[dict[str, Any]]]:
+            batch: list[dict[str, Any]] = []
+            for raw in iter_hospital_raw_records(file_path):
+                stats["records_read"] += 1
+                try:
+                    batch.append(normalize_hospital_record(raw, default_tenant_id=clean_tenant_id))
+                    stats["valid_records"] += 1
+                except Exception as exc:
+                    quarantine.append(
+                        {
+                            "tenant_id": str(raw.get("tenant_id") or clean_tenant_id),
+                            "local_drug_code": str(raw.get("local_drug_code") or raw.get("local_code") or "") or None,
+                            "error_message": str(exc),
+                            "raw_payload": dict(raw),
+                        }
+                    )
+                    stats["quarantined"] = len(quarantine)
+                if len(batch) >= batch_size:
+                    yield batch
+                    batch = []
 
-        resources: list[Any] = [r_tenants, r_formulary]
-        if quarantine:
-            @dlt.resource(name="hospital_quarantine", write_disposition="append", columns={"raw_payload": {"data_type": "json"}})
-            def r_quarantine():
-                yield from quarantine
+            total_read = stats["records_read"]
+            error_rate = round(len(quarantine) / max(total_read, 1), 6)
+            stats["error_rate"] = error_rate
+            if total_read == 0 or (max_error_rate is not None and error_rate > max_error_rate):
+                raise SilverQualityGateError(
+                    f"Hospital Silver quality gate failed: read={total_read} quarantined={len(quarantine)} error_rate={error_rate}",
+                    stats=stats,
+                )
+            if batch:
+                yield batch
 
-            resources.append(r_quarantine)
+        @dlt.resource(name="hospital_quarantine", write_disposition="append", columns={"raw_payload": {"data_type": "json"}})
+        def r_quarantine() -> Iterator[dict[str, Any]]:
+            yield from quarantine
 
-        load_info = pipeline.run(resources)
+        os.environ["EXTRACT__NEXT_ITEM_MODE"] = "fifo"
+        run_kwargs: dict[str, Any] = {"loader_file_format": loader_file_format} if loader_file_format is not None else {}
+        try:
+            load_info = pipeline.run([r_tenants, r_formulary, r_quarantine], **run_kwargs)
+        except Exception as exc:
+            gate_exc = _unwrap_quality_gate(exc)
+            if gate_exc is not None:
+                _abort_pending_packages(pipeline)
+                if quarantine:
+                    pipeline.run([r_quarantine])
+                raise gate_exc from exc
+            raise
         load_info.raise_on_failed_jobs()
 
     logger.info("Hospital Silver dlt load complete: %s", stats)

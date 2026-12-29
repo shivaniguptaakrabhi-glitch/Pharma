@@ -32,6 +32,20 @@ def test_hospital_bronze_csv_and_r2_upload(tmp_path: Path) -> None:
     s3.upload_file.assert_called_once()
 
 
+def test_hospital_bronze_auto_detects_json_and_jsonl(tmp_path: Path) -> None:
+    jsonl_as_json = tmp_path / "data.json"
+    jsonl_as_json.write_text('{"local_drug_code": "A1"}\n{"local_drug_code": "A2"}\n', encoding="utf-8")
+    assert [r["local_drug_code"] for r in iter_hospital_raw_records(jsonl_as_json)] == ["A1", "A2"]
+
+    array_as_jsonl = tmp_path / "data.jsonl"
+    array_as_jsonl.write_text('[{"local_drug_code": "B1"}, {"local_drug_code": "B2"}]', encoding="utf-8")
+    assert [r["local_drug_code"] for r in iter_hospital_raw_records(array_as_jsonl)] == ["B1", "B2"]
+
+    wrapped_json = tmp_path / "wrapped.json"
+    wrapped_json.write_text('{\n  "items": [\n    {"local_drug_code": "C1"}\n  ]\n}', encoding="utf-8")
+    assert [r["local_drug_code"] for r in iter_hospital_raw_records(wrapped_json)] == ["C1"]
+
+
 def test_hospital_silver_normalizes_and_validates() -> None:
     norm = normalize_hospital_record(
         {
@@ -108,6 +122,14 @@ def test_hospital_loader_uses_dlt_pipeline(tmp_path: Path, monkeypatch: pytest.M
     monkeypatch.setattr(hl, "_SilverDb", MagicMock(return_value=fake_lock))
 
     fake_pipeline = MagicMock()
+    fake_run_result = MagicMock()
+
+    def _consume_resources(resources: list, **_kwargs: object) -> MagicMock:
+        for res in resources:
+            list(res)
+        return fake_run_result
+
+    fake_pipeline.run.side_effect = _consume_resources
     fake_dlt_pipeline = MagicMock(return_value=fake_pipeline)
     monkeypatch.setattr(hl.dlt, "pipeline", fake_dlt_pipeline)
 
@@ -122,7 +144,7 @@ def test_hospital_loader_uses_dlt_pipeline(tmp_path: Path, monkeypatch: pytest.M
     assert stats["quarantined"] == 0
     fake_dlt_pipeline.assert_called_once()
     fake_pipeline.run.assert_called_once()
-    fake_pipeline.run.return_value.raise_on_failed_jobs.assert_called_once()
+    fake_run_result.raise_on_failed_jobs.assert_called_once()
 
 
 def test_abdm_dlt_builds_10_dlt_resources() -> None:
@@ -154,3 +176,81 @@ def test_abdm_dlt_builds_10_dlt_resources() -> None:
         "abdm_branded_drugs",
         "abdm_presentations",
     ]
+
+
+def test_abdm_and_hospital_r2_download_helpers(tmp_path: Path) -> None:
+    from bronze.abdm_r2upload import download_abdm_raw_from_r2
+    from bronze.hospital_ingest import download_hospital_raw_from_r2
+
+    s3 = MagicMock()
+    paginator = MagicMock()
+    paginator.paginate.return_value = [
+        {"Contents": [{"Key": "abdm/raw/SubstanceMaster.txt"}, {"Key": "abdm/raw/schema.sql"}]}
+    ]
+    s3.get_paginator.return_value = paginator
+
+    dest = download_abdm_raw_from_r2(tmp_path / "abdm", bucket="pharma-raw", s3_client=s3)
+    assert dest == tmp_path / "abdm"
+    assert s3.download_file.call_count == 2
+
+    hosp_dest = download_hospital_raw_from_r2(
+        "hospital/raw/hospital-a/abc_hosp.csv",
+        tmp_path / "hosp.csv",
+        bucket="pharma-raw",
+        s3_client=s3,
+    )
+    assert hosp_dest == tmp_path / "hosp.csv"
+    assert s3.download_file.call_count == 3
+
+
+def test_abdm_silver_reads_tsv_directly_into_dlt_without_postgres_bronze(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import silver.abdm_dlt as ad
+
+    abdm_dir = tmp_path / "abdm_raw"
+    abdm_dir.mkdir()
+    (abdm_dir / "DrugFormMaster.txt").write_text("id\tname\n421026006\tOral tablet\n", encoding="utf-8")
+    (abdm_dir / "RouteOfAdministrationMaster.txt").write_text("id\tname\n26643006\tOral route\n", encoding="utf-8")
+    (abdm_dir / "ProductMaster.txt").write_text("id\tname\n900001001\tDolo\n", encoding="utf-8")
+    (abdm_dir / "SupplierMaster.txt").write_text("id\tname\tcountry\n800001001\tMicro Labs\tIndia\n", encoding="utf-8")
+    (abdm_dir / "SubstanceMaster.txt").write_text(
+        "id\tname\tcas\tunii\tdesc\tmw\ttox\tsmiles\tinchi\tiupac\tformula\tdate\n"
+        "387517004\tParacetamol\t\t\t\t\t\t\t\t\t\t20260101\n",
+        encoding="utf-8",
+    )
+    (abdm_dir / "GenericMaster.txt").write_text(
+        "id\tname\tsubs\troutes\tdf\trole\tind\tcontra\tddi\tcls\tsrc\tdate\n"
+        "322236009\tParacetamol 650 mg oral tablet\t387517004\t26643006\t421026006\t\t\t\t\t\t\t20260101\n",
+        encoding="utf-8",
+    )
+    (abdm_dir / "BrandMaster.txt").write_text(
+        "id\tname\tprod\tsup\tgen\tlic\tstat\texcip\tdate\n"
+        "700001001\tDolo 650 Tablet (15)\t900001001\t800001001\t322236009\t\t\t\t20260101\n",
+        encoding="utf-8",
+    )
+
+    fake_lock = MagicMock()
+    fake_lock.__enter__ = MagicMock(return_value=fake_lock)
+    fake_lock.__exit__ = MagicMock(return_value=False)
+    monkeypatch.setattr(ad, "_SilverDb", MagicMock(return_value=fake_lock))
+
+    fake_pipeline = MagicMock()
+    fake_run_result = MagicMock()
+
+    def _consume_abdm(resources: list, **_kwargs: object) -> MagicMock:
+        for res in resources:
+            list(res)
+        return fake_run_result
+
+    fake_pipeline.run.side_effect = _consume_abdm
+    monkeypatch.setattr(ad.dlt, "pipeline", MagicMock(return_value=fake_pipeline))
+
+    stats = ad.run_abdm_silver(
+        pg_dsn="postgresql://user:pass@localhost:5432/testdb",
+        data_dir=abdm_dir,
+        use_r2_source=False,
+    )
+    assert stats["records_read"] == 7
+    assert stats["quarantined"] == 0
+    assert stats["counts"]["presentations"] == 1
+    fake_pipeline.run.assert_called_once()
+    fake_run_result.raise_on_failed_jobs.assert_called_once()

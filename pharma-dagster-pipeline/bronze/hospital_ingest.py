@@ -49,6 +49,46 @@ def upload_hospital_raw_to_r2(
     return {"bucket": bucket, "key": key, "uri": f"s3://{bucket}/{key}", "sha256": checksum}
 
 
+def download_hospital_raw_from_r2(
+    r2_key: str,
+    dest_path: str | Path,
+    *,
+    bucket: str,
+    s3_client: Any,
+) -> Path:
+    """Download an immutable hospital formulary snapshot from R2 to `dest_path`."""
+    target = Path(dest_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    s3_client.download_file(bucket, r2_key, str(target))
+    return target
+
+
+def find_latest_hospital_r2_key(
+    tenant_code: str,
+    *,
+    bucket: str,
+    s3_client: Any,
+    prefix: str = "hospital/raw",
+) -> str:
+    """Return the newest R2 object key under `<prefix>/<tenant_code>/`."""
+    clean_tenant = tenant_code.strip().lower()
+    if not clean_tenant:
+        raise ValueError("tenant_code is required.")
+    search_prefix = f"{prefix.strip('/')}/{clean_tenant}/"
+    latest_key = ""
+    latest_mod = None
+    for page in s3_client.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=search_prefix):
+        for obj in page.get("Contents") or []:
+            key = obj.get("Key") or ""
+            mod = obj.get("LastModified")
+            if key and (latest_mod is None or (mod is not None and mod > latest_mod)):
+                latest_mod = mod
+                latest_key = key
+    if not latest_key:
+        raise FileNotFoundError(f"No hospital raw files found in s3://{bucket}/{search_prefix}")
+    return latest_key
+
+
 def iter_hospital_raw_records(file_path: str | Path) -> Iterator[dict[str, Any]]:
     """Stream raw hospital formulary rows from CSV, JSON array, or JSONL without mutating values."""
     p = Path(file_path)
@@ -63,29 +103,55 @@ def iter_hospital_raw_records(file_path: str | Path) -> Iterator[dict[str, Any]]
                 yield dict(row)
         return
 
-    if suffix == ".jsonl":
-        with p.open("r", encoding="utf-8") as f:
-            for line in f:
-                s = line.strip()
-                if s:
-                    obj = json.loads(s)
+    if suffix in {".json", ".jsonl"}:
+        with p.open("r", encoding="utf-8-sig") as f:
+            first_char = ""
+            while True:
+                ch = f.read(1)
+                if not ch:
+                    return
+                if not ch.isspace():
+                    first_char = ch
+                    break
+            f.seek(0)
+
+            if first_char == "[":
+                data = json.load(f)
+                if not isinstance(data, list):
+                    raise ValueError("JSON hospital file starting with '[' must contain a list of objects.")
+                for obj in data:
                     if isinstance(obj, dict):
                         yield obj
-        return
+                return
 
-    if suffix == ".json":
-        with p.open("r", encoding="utf-8") as f:
-            data = json.load(f)
-        if isinstance(data, list):
-            for obj in data:
+            # Starts with '{': could be JSONL (one JSON object per line) or a pretty/single {'items': [...]} object
+            yielded_any = False
+            for line_no, line in enumerate(f, 1):
+                s = line.strip()
+                if not s:
+                    continue
+                try:
+                    obj = json.loads(s)
+                except json.JSONDecodeError:
+                    if line_no == 1 or not yielded_any:
+                        f.seek(0)
+                        data = json.load(f)
+                        if isinstance(data, dict) and isinstance(data.get("items"), list):
+                            for item in data["items"]:
+                                if isinstance(item, dict):
+                                    yield item
+                            return
+                    raise
+                if isinstance(obj, dict) and isinstance(obj.get("items"), list) and line_no == 1:
+                    rest = f.read().strip()
+                    if not rest:
+                        for item in obj["items"]:
+                            if isinstance(item, dict):
+                                yield item
+                        return
                 if isinstance(obj, dict):
+                    yielded_any = True
                     yield obj
             return
-        if isinstance(data, dict) and isinstance(data.get("items"), list):
-            for obj in data["items"]:
-                if isinstance(obj, dict):
-                    yield obj
-            return
-        raise ValueError("JSON hospital file must contain a list of objects or {'items': [...]}.")
 
     raise ValueError(f"Unsupported hospital file format {suffix!r}; expected CSV, JSON, or JSONL.")

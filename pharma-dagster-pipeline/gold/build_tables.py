@@ -31,6 +31,47 @@ GOLD_BUSINESS_TABLES = (
     "medicine_parties",
 )
 
+GOLD_V2_BUSINESS_TABLES = frozenset(
+    {
+        "tenants",
+        "tenant_memberships",
+        "tenant_settings",
+        "sources",
+        "source_policies",
+        "tenant_source_entitlements",
+        "ingestion_batches",
+        "source_medicine_records",
+        "dose_forms",
+        "routes_of_administration",
+        "brand_families",
+        "parties",
+        "ingredients",
+        "clinical_drugs",
+        "clinical_drug_ingredients",
+        "clinical_drug_routes",
+        "branded_drugs",
+        "presentations",
+        "canonical_crosswalk",
+        "entity_aliases",
+        "presentation_images",
+        "source_offers",
+        "clinical_drug_uses",
+        "clinical_drug_warnings",
+        "clinical_drug_side_effects",
+        "clinical_drug_food_interactions",
+        "clinical_drug_interactions",
+        "clinical_drug_safety_advice",
+        "ingredient_interactions",
+        "ingredient_safety_advice",
+        "hospital_formulary",
+        "hospital_pricing_stock",
+        "hospital_aliases",
+        "audit_events",
+        "medicine_audit_log",
+        "crosswalk_history",
+    }
+)
+
 _MEDICINE_SCALAR_COLS = (
     "medicine_id",
     "medicine_uuid",
@@ -1640,7 +1681,7 @@ def check_gold_integrity(
 
     violations: list[str] = []
     missing_tables = sorted(set(GOLD_BUSINESS_TABLES) - found_tables)
-    extra_tables = sorted(found_tables - set(GOLD_BUSINESS_TABLES))
+    extra_tables = sorted(found_tables - set(GOLD_BUSINESS_TABLES) - GOLD_V2_BUSINESS_TABLES)
     if missing_tables:
         violations.append(f"Missing Gold tables: {missing_tables}")
     if extra_tables:

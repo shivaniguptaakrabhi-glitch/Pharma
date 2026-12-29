@@ -17,7 +17,7 @@ flowchart LR
 
     subgraph Bronze["Bronze Layer (Immutable)"]
         B1["R2: partitions/part_01..10.json"]
-        B2["R2: abdm/raw/ + Postgres abdm.*"]
+        B2["R2: abdm/raw/ (*Master.txt)"]
         B3["R2: hospital/raw/<tenant_code>/"]
     end
 
@@ -56,7 +56,7 @@ flowchart TD
     BCJ --> R2S["r2_shards_sensor (ETag check per part_01..10)"]
     R2S --> SPM["silver_postgres_medicines (POSTGRES_POOL)"]
 
-    ABJ["abdm_job: abdm_raw_in_r2 -> abdm_in_postgres -> silver_abdm_tables"]
+    ABJ["abdm_job: abdm_raw_in_r2 -> silver_abdm_tables"]
     HSJ["hospital_job: hospital_raw_in_r2 -> silver_hospital_tables"]
 
     SPM -->|"AllPartitionMapping"| GM["gold_medicines (GOLD_AUTOMATION)"]

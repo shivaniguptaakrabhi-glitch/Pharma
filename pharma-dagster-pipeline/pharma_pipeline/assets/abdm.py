@@ -1,6 +1,4 @@
-"""ABDM/CDCI Dagster assets: R2 (abdm/raw/) -> Postgres (`abdm.*`) -> Silver (`silver_abdm.*`)."""
-
-from pathlib import Path
+"""ABDM/CDCI Dagster assets: R2 (`abdm/raw/`) -> Silver (`silver_abdm.*` via dlt) with zero intermediate Postgres."""
 
 from dagster import (
     AssetExecutionContext,
@@ -13,7 +11,7 @@ from dagster import (
     asset,
 )
 
-from bronze.abdm_r2upload import DEFAULT_ABDM_DIR, load_abdm_to_postgres, upload_abdm_raw_to_r2
+from bronze.abdm_r2upload import DEFAULT_ABDM_DIR, upload_abdm_raw_to_r2
 from pharma_pipeline.constants import POSTGRES_POOL
 from pharma_pipeline.resources import PostgresResource, R2Resource
 from silver.abdm_dlt import run_abdm_silver
@@ -23,18 +21,17 @@ __all__ = [
     "AbdmIngestConfig",
     "AbdmSilverConfig",
     "abdm_raw_in_r2",
-    "abdm_in_postgres",
     "silver_abdm_tables",
 ]
 
 
 class AbdmIngestConfig(Config):
     data_dir: str = str(DEFAULT_ABDM_DIR)
-    truncate_first: bool = False
 
 
 class AbdmSilverConfig(Config):
-    abdm_schema: str = "abdm"
+    use_r2_source: bool = True
+    data_dir: str = str(DEFAULT_ABDM_DIR)
     silver_schema: str = "silver_abdm"
     max_error_rate: float = DEFAULT_MAX_ERROR_RATE
 
@@ -42,7 +39,7 @@ class AbdmSilverConfig(Config):
 @asset(
     group_name="abdm",
     kinds={"python", "r2"},
-    description="Uploads ABDM/CDCI *Master.txt files and schema.sql to R2 (abdm/raw/).",
+    description="Uploads ABDM/CDCI *Master.txt files to R2 (abdm/raw/).",
 )
 def abdm_raw_in_r2(context: AssetExecutionContext, config: AbdmIngestConfig, r2: R2Resource) -> MaterializeResult:
     uris = upload_abdm_raw_to_r2(
@@ -58,40 +55,23 @@ def abdm_raw_in_r2(context: AssetExecutionContext, config: AbdmIngestConfig, r2:
     group_name="abdm",
     deps=[abdm_raw_in_r2],
     pool=POSTGRES_POOL,
-    kinds={"python", "postgres"},
-    description="Loads ABDM/CDCI *Master.txt files into PostgreSQL `abdm.*` tables.",
-)
-def abdm_in_postgres(
-    context: AssetExecutionContext,
-    config: AbdmIngestConfig,
-    postgres: PostgresResource,
-) -> MaterializeResult:
-    load_abdm_to_postgres(
-        config.data_dir,
-        dsn=postgres.dsn,
-        truncate_first=config.truncate_first,
-    )
-    context.log.info("Loaded ABDM tables into PostgreSQL schema 'abdm'.")
-    return MaterializeResult(metadata={"data_dir": MetadataValue.text(str(Path(config.data_dir)))})
-
-
-@asset(
-    group_name="abdm",
-    deps=[abdm_in_postgres],
-    pool=POSTGRES_POOL,
     retry_policy=RetryPolicy(max_retries=2, delay=30, backoff=Backoff.EXPONENTIAL),
-    kinds={"python", "postgres"},
-    description="Normalizes `abdm.*` records into `silver_abdm.*` with quarantine & quality gate.",
+    kinds={"python", "dlt", "postgres"},
+    description="Streams ABDM *Master.txt directly from R2, normalizes, and loads `silver_abdm.*` via dlt.",
 )
 def silver_abdm_tables(
     context: AssetExecutionContext,
     config: AbdmSilverConfig,
     postgres: PostgresResource,
+    r2: R2Resource,
 ) -> MaterializeResult:
     try:
         stats = run_abdm_silver(
             pg_dsn=postgres.dsn,
-            abdm_schema=config.abdm_schema,
+            data_dir=config.data_dir,
+            use_r2_source=config.use_r2_source,
+            bucket=r2.bucket_name if config.use_r2_source else None,
+            s3_client=r2.get_client() if config.use_r2_source else None,
             silver_schema=config.silver_schema,
             max_error_rate=config.max_error_rate,
         )

@@ -40,7 +40,7 @@ from pharma_pipeline.sensors import (
     gold_automation_sensor,
     r2_shards_sensor,
 )
-from pharma_pipeline.assets.abdm import abdm_in_postgres, abdm_raw_in_r2, silver_abdm_tables
+from pharma_pipeline.assets.abdm import abdm_raw_in_r2, silver_abdm_tables
 defs = Definitions(
     assets=[
         bronze_mapped_urls,
@@ -55,7 +55,6 @@ defs = Definitions(
         gold_child_tables,
         gold_v2_catalog,
         abdm_raw_in_r2,
-        abdm_in_postgres,
         silver_abdm_tables,
         hospital_raw_in_r2,
         silver_hospital_tables,

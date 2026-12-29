@@ -56,6 +56,36 @@ def upload_abdm_raw_to_r2(
     return uploaded
 
 
+def download_abdm_raw_from_r2(
+    dest_dir: str | Path,
+    *,
+    bucket: str | None = None,
+    raw_prefix: str = ABDM_RAW_PREFIX,
+    s3_client=None,
+) -> Path:
+    """Download ABDM *Master.txt files and schema.sql from R2 (`abdm/raw/`) into `dest_dir`."""
+    target = Path(dest_dir)
+    target.mkdir(parents=True, exist_ok=True)
+    bucket = bucket or default_bucket()
+    if not bucket:
+        raise R2PipelineError("Missing bucket: set R2_BUCKET_NAME (or R2_API_ENDPOINT) in .env")
+
+    s3 = s3_client if s3_client is not None else get_s3_client()
+    prefix = f"{raw_prefix.rstrip('/')}/"
+    downloaded = 0
+    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix):
+        for obj in page.get("Contents") or []:
+            key = obj.get("Key") or ""
+            fname = Path(key).name
+            if fname.endswith("Master.txt") or fname == "schema.sql":
+                s3.download_file(bucket, key, str(target / fname))
+                downloaded += 1
+    if downloaded == 0:
+        raise R2PipelineError(f"No ABDM raw files found in s3://{bucket}/{prefix}")
+    logger.info("Downloaded %d ABDM files from s3://%s/%s -> %s", downloaded, bucket, prefix, target)
+    return target
+
+
 def _iter_tsv_rows(folder: Path, name: str, ncols: int):
     path = folder / f"{name}.txt"
     with path.open(encoding="utf-8", newline="") as f:

@@ -130,3 +130,17 @@ def test_grounding_redacts_uuids_and_appends_source_information() -> None:
     assert "SNOMED CT: 421026006" in out
     assert "Hospital: HOSP-A-456" in out
     assert "Confidence: 95% (0.95)" in out
+
+    # When no MCP tool ran (e.g. direct read-only refusal), strip any fabricated Source Information
+    ungrounded = "I cannot update stock.\n\nSource Information:\n- ABDM: Not listed in ABDM\n- Hospital: Not listed in Hospital"
+    cleaned_refusal = _enforce_grounding_and_provenance(ungrounded, {"1mg": set(), "abdm": set(), "snomed": set(), "hospital": set(), "confidence": set()}, [])
+    assert "Not listed in ABDM" not in cleaned_refusal
+    assert cleaned_refusal == "I cannot update stock."
+
+    # Even if LLM invents fake IDs in Source Information when tools ran, replace them with real tool-collected IDs
+    hallucinated_ids = "Dolo 650 info.\n\nSource Information:\n- Tata 1mg: 55437\n- ABDM: 999999999"
+    fixed = _enforce_grounding_and_provenance(hallucinated_ids, acc, traces)
+    assert "55437" not in fixed
+    assert "999999999" not in fixed
+    assert "1mg: 1mg_drug_557944" in fixed
+    assert "ABDM: 330116003" in fixed

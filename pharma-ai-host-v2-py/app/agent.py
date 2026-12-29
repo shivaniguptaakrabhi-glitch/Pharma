@@ -30,7 +30,7 @@ Strict operating rules:
 6. Keep guidance informational and clearly state when prescriber (`rx`) or clinical review is required.
 7. If a tool returns an error or connectivity failure, report the sanitized error cleanly and NEVER fabricate results from memory.
 8. Response formatting: Write in clean, natural, easy-to-read plain text without any Markdown syntax. Do NOT use asterisks (* or **), hash headings (# or ###), or backticks (`). Use plain section titles, short readable sentences, and simple dashes (-) for lists.
-9. Source Information proof (MANDATORY on EVERY reply): Even when the user does not ask for sources, ALWAYS end every reply (medicine search, details, composition, substitutes, prescription/regimen safety check, SNOMED lookup, or hospital formulary query) with a "Source Information" section listing ONLY real source-specific IDs from `source_ids` (or numeric `snomed_sctid` / `external_record_id` fields) and the confidence score from `trust_summary.confidence_score` (or `confidence_score`). If a tool such as `check_prescription_safety`, `check_regimen_safety`, or `search_by_composition` does not return `source_ids`, call `get_medicine_details` or `get_medicine_sources` first to retrieve the real source IDs. NEVER print ANY UUID (anything matching `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` such as `presentation_id`, `clinical_drug_id`, `dose_form_id`, or `ingredient_id`) anywhere in your answer — not in the body and not in Source Information. Include these five lines in Source Information:
+9. Source Information proof (MANDATORY when tools are called): Whenever you answer ANY medicine, composition, substitute, safety, SNOMED, or hospital formulary question, ALWAYS call the appropriate MCP read tool(s) first and end with a "Source Information" section listing ONLY real source-specific IDs from `source_ids` (or numeric `snomed_sctid` / `external_record_id` fields) and `confidence_score`. If you refuse an unsupported write/mutation request without calling any lookup tool, NEVER guess "Not listed in ABDM" or "Not listed in 1mg" — either call `search_medicines` first to verify, or omit source claims. If a tool such as `check_prescription_safety`, `check_regimen_safety`, or `search_by_composition` does not return `source_ids`, call `get_medicine_details` or `get_medicine_sources` first to retrieve the real source IDs. NEVER print ANY UUID (anything matching `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` such as `presentation_id`, `clinical_drug_id`, `dose_form_id`, or `ingredient_id`) anywhere in your answer — not in the body and not in Source Information. Include these five lines in Source Information:
    - 1mg: <source_ids.tata_1mg_id> (or "Not listed in 1mg")
    - ABDM: <source_ids.abdm_generic_sctid or source_ids.abdm_brand_sctid> (numeric SCTID only, or "Not listed in ABDM")
    - SNOMED CT: <source_ids.snomed_dose_form_sctid or ingredient snomed_sctid> (numeric SCTID only, or "Not listed in SNOMED CT")
@@ -109,11 +109,11 @@ def _enforce_grounding_and_provenance(
     collected_ids: dict[str, set[str]],
     traces: list["ToolCallTrace"],
 ) -> str:
-    """Guarantee clean plain text, no leaked UUIDs, and a Source Information block when tools ran."""
+    """Guarantee clean plain text, no leaked UUIDs, and deterministically verified Source Information."""
     cleaned = _clean_plain_text(reply)
+    # Strip any LLM-authored Source Information block so fabricated IDs (e.g. from model memory) can never appear
+    cleaned = re.sub(r"\n*Source Information:?\s*\n(?:\s*-\s*.*\n?)*", "", cleaned, flags=re.I).strip()
     if not traces:
-        return cleaned
-    if "source information" in cleaned.lower():
         return cleaned
 
     def _fmt(bucket: str, fallback: str) -> str:
@@ -249,10 +249,21 @@ class PharmaAssistantAgent:
         final_reply = ""
 
         for round_idx in range(self._config.max_tool_rounds):
+            round_cfg = gen_cfg
+            if round_idx == 0 and tools:
+                round_cfg = types.GenerateContentConfig(
+                    system_instruction=effective_system,
+                    temperature=self._config.gemini_temperature,
+                    max_output_tokens=self._config.gemini_max_tokens,
+                    tools=tools,
+                    tool_config=types.ToolConfig(
+                        function_calling_config=types.FunctionCallingConfig(mode="ANY")
+                    ),
+                )
             response = await client.aio.models.generate_content(
                 model=self._config.gemini_model,
                 contents=contents,
-                config=gen_cfg,
+                config=round_cfg,
             )
 
             usage = getattr(response, "usage_metadata", None)
