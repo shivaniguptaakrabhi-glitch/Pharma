@@ -348,7 +348,7 @@ class PharmaAssistantAgent:
                 it for it in items
                 if isinstance(it, dict) and any(
                     str(it.get(k) or "").strip().lower() in reply_lower
-                    for k in ("presentation_name", "brand_drug_name", "abdm_generic_sctid", "abdm_brand_sctid", "legacy_medicine_id")
+                    for k in ("presentation_name", "brand_drug_name", "abdm_brand_sctid", "legacy_medicine_id")
                     if str(it.get(k) or "").strip()
                 )
             ]
