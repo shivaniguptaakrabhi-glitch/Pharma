@@ -16,7 +16,7 @@ from tests.fakes import FakeRedis, TENANT_A, TENANT_B
 def _cfg(**overrides: str):
     env = {
         "AUTH_REQUIRED": "true",
-        "REST_API_KEYS": f"reader-key:reader,pinned-key:analyst:{TENANT_A},admin-key:admin",
+        "REST_API_KEYS": f"reader-key:reader,pinned-key:analyst:{TENANT_A},admin-key:admin,delegate-key:reader:{TENANT_A}:delegate",
         "JWT_SECRET": "test-super-secret-256-bit-signing-key-value",
         "JWT_ISSUER": "https://auth.example.org",
         "JWT_AUDIENCE": "pharma-rest-api",
@@ -82,8 +82,13 @@ def test_api_key_authentication_and_pinned_tenant() -> None:
     cfg = _cfg()
     p, _ = authenticate_headers({"X-API-Key": "reader-key", "X-Tenant-ID": TENANT_A, "X-User-Subject": "u1"}, cfg)
     assert p.tenant_id == TENANT_A
-    assert p.sub == "u1"
+    # Non-delegated API keys must ignore caller-supplied X-User-Subject to prevent impersonation
+    assert p.sub.startswith("api-key:")
     assert p.role == "reader"
+
+    dp, _ = authenticate_headers({"X-API-Key": "delegate-key", "X-User-Subject": "u1"}, cfg)
+    assert dp.tenant_id == TENANT_A
+    assert dp.sub == "u1"
 
     with pytest.raises(UnauthenticatedError):
         authenticate_headers({"X-API-Key": "reader-key"}, cfg)

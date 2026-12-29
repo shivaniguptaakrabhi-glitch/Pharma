@@ -513,6 +513,7 @@ class MedicineQueriesMixin:
                 cd.canonical_name,
                 cd.dose_form_id::text AS dose_form_id,
                 df.name AS dosage_form,
+                cd.release_characteristic,
                 cd.ingredient_count,
                 cd.snomed_edition,
                 cd.snomed_release_version,
@@ -524,6 +525,24 @@ class MedicineQueriesMixin:
                     WHERE cdi.clinical_drug_id = cd.clinical_drug_id
                     ORDER BY cdi.ingredient_id ASC
                 ), ARRAY[]::text[]) AS ing_ids,
+                COALESCE(ARRAY(
+                    SELECT cdi.ingredient_id::text || ':' || COALESCE(ROUND(COALESCE(cdi.strength_mg, cdi.normalized_value, cdi.strength_value), 4)::text, '') || ':' || LOWER(COALESCE(CASE WHEN cdi.strength_mg IS NOT NULL THEN 'mg' ELSE COALESCE(cdi.normalized_unit, cdi.strength_unit, '') END, '')) || '/' || COALESCE(ROUND(cdi.denominator_value, 4)::text, '') || ':' || LOWER(COALESCE(cdi.denominator_unit, ''))
+                    FROM {self.g}.clinical_drug_ingredients cdi
+                    WHERE cdi.clinical_drug_id = cd.clinical_drug_id
+                    ORDER BY cdi.ingredient_id ASC
+                ), ARRAY[]::text[]) AS ing_sig,
+                COALESCE(ARRAY(
+                    SELECT cdr.route_id::text
+                    FROM {self.g}.clinical_drug_routes cdr
+                    WHERE cdr.clinical_drug_id = cd.clinical_drug_id
+                    ORDER BY cdr.route_id ASC
+                ), ARRAY[]::text[]) AS route_ids,
+                (
+                    SELECT p_cur.branded_drug_id IS NOT NULL
+                    FROM {self.g}.presentations p_cur
+                    WHERE p_cur.presentation_id = %s::uuid
+                    LIMIT 1
+                ) AS has_brand,
                 (
                     SELECT bf_bd.brand_family_id::text
                     FROM {self.g}.presentations p_cur
@@ -536,11 +555,11 @@ class MedicineQueriesMixin:
             WHERE cd.clinical_drug_id = %s::uuid
             LIMIT 1
             """,
-            (pid, cid),
+            (pid, pid, cid),
             tenant_id=tenant_id,
             user_subject=user_subject,
         )
-        base_cd = base_rows[0] if base_rows else {"dose_form_id": None, "ing_ids": [], "ingredient_count": 0}
+        base_cd = base_rows[0] if base_rows else {"dose_form_id": None, "ing_ids": [], "ing_sig": [], "route_ids": [], "ingredient_count": 0}
         base_cd["routes"] = self.get_clinical_drug_routes(
             tenant_id=tenant_id,
             user_subject=user_subject,
@@ -577,9 +596,35 @@ class MedicineQueriesMixin:
         alt_rows: list[dict[str, Any]] = []
         if policy in ("same_ingredient_and_form", "same_ingredients") and base_cd["ing_ids"]:
             form_cond = "AND cd.dose_form_id IS NOT DISTINCT FROM %s::uuid" if policy == "same_ingredient_and_form" else ""
-            alt_params: list[Any] = [base_cd["dose_form_id"], cid, int(base_cd["ingredient_count"])]
+            base_rel = base_cd.get("release_characteristic")
+            base_sig = base_cd.get("ing_sig") or []
+            base_routes = base_cd.get("route_ids") or []
+            route_cond = (
+                f"AND (NOT EXISTS (SELECT 1 FROM {self.g}.clinical_drug_routes cdr_chk WHERE cdr_chk.clinical_drug_id = cd.clinical_drug_id) "
+                f"OR COALESCE(ARRAY(SELECT cdr2.route_id::text FROM {self.g}.clinical_drug_routes cdr2 WHERE cdr2.clinical_drug_id = cd.clinical_drug_id ORDER BY cdr2.route_id ASC), ARRAY[]::text[]) = %s::text[])"
+                if base_routes
+                else ""
+            )
+            route_compat_sql = (
+                f"CASE WHEN COALESCE(ARRAY(SELECT cdr2.route_id::text FROM {self.g}.clinical_drug_routes cdr2 WHERE cdr2.clinical_drug_id = cd.clinical_drug_id ORDER BY cdr2.route_id ASC), ARRAY[]::text[]) = %s::text[] "
+                f"THEN 'matched' ELSE 'unknown_candidate_route' END AS route_compatibility"
+                if base_routes
+                else "'base_route_unknown'::text AS route_compatibility"
+            )
+            alt_params: list[Any] = [
+                base_cd["dose_form_id"],
+                base_rel,
+                base_sig,
+                base_cd["dose_form_id"],
+                base_rel,
+            ]
+            if base_routes:
+                alt_params.append(base_routes)
+            alt_params.extend([cid, int(base_cd["ingredient_count"])])
             if policy == "same_ingredient_and_form":
                 alt_params.append(base_cd["dose_form_id"])
+            if base_routes:
+                alt_params.append(base_routes)
             alt_params.extend([base_cd["ing_ids"], limit + 1, offset])
 
             alt_rows = self._q(
@@ -606,9 +651,21 @@ class MedicineQueriesMixin:
                     so.fresh_until,
                     so.verification_status,
                     CASE
-                        WHEN cd.dose_form_id IS NOT DISTINCT FROM %s::uuid THEN 'strength_alternative'
+                        WHEN cd.dose_form_id IS NOT DISTINCT FROM %s::uuid
+                         AND COALESCE(cd.release_characteristic, '') = COALESCE(%s, '')
+                         AND COALESCE(ARRAY(
+                             SELECT cdi_cmp.ingredient_id::text || ':' || COALESCE(ROUND(COALESCE(cdi_cmp.strength_mg, cdi_cmp.normalized_value, cdi_cmp.strength_value), 4)::text, '') || ':' || LOWER(COALESCE(CASE WHEN cdi_cmp.strength_mg IS NOT NULL THEN 'mg' ELSE COALESCE(cdi_cmp.normalized_unit, cdi_cmp.strength_unit, '') END, '')) || '/' || COALESCE(ROUND(cdi_cmp.denominator_value, 4)::text, '') || ':' || LOWER(COALESCE(cdi_cmp.denominator_unit, ''))
+                             FROM {self.g}.clinical_drug_ingredients cdi_cmp
+                             WHERE cdi_cmp.clinical_drug_id = cd.clinical_drug_id
+                             ORDER BY cdi_cmp.ingredient_id ASC
+                         ), ARRAY[]::text[]) <> %s::text[]
+                        THEN 'strength_alternative'
+                        WHEN cd.dose_form_id IS NOT DISTINCT FROM %s::uuid
+                         AND COALESCE(cd.release_characteristic, '') = COALESCE(%s, '')
+                        THEN 'exact_equivalent'
                         ELSE 'form_or_release_variant'
                     END AS candidate_tier,
+                    {route_compat_sql},
                     (hf.formulary_id IS NOT NULL) AS in_hospital_formulary,
                     hf.formulary_id AS hospital_formulary_id,
                     hps.mrp AS hospital_mrp,
@@ -639,6 +696,7 @@ class MedicineQueriesMixin:
                   AND cd.clinical_drug_id <> %s::uuid
                   AND cd.ingredient_count = %s
                   {form_cond}
+                  {route_cond}
                   AND (
                       SELECT ARRAY(
                           SELECT cdi2.ingredient_id::text
@@ -689,6 +747,14 @@ class MedicineQueriesMixin:
                 user_subject=user_subject,
             )
 
+        for r in alt_rows:
+            if r.get("route_compatibility") == "unknown_candidate_route":
+                r["route_warning"] = "Candidate route of administration is not recorded; verify route before clinical substitution."
+        seen_exact = {str(r.get("presentation_id") or "") for r in exact_rows}
+        extra_exacts = [
+            r for r in alt_rows[:limit]
+            if r.get("candidate_tier") == "exact_equivalent" and str(r.get("presentation_id") or "") not in seen_exact
+        ]
         strength_alts = [r for r in alt_rows[:limit] if r.get("candidate_tier") == "strength_alternative"]
         form_vars = [r for r in alt_rows[:limit] if r.get("candidate_tier") == "form_or_release_variant"]
         return {
@@ -697,7 +763,7 @@ class MedicineQueriesMixin:
             "redirected_from_merged_id": redirected_from,
             "base_clinical_drug": base_cd,
             "policy_applied": policy,
-            "items": exact_rows[:limit],
+            "items": (exact_rows + extra_exacts)[:limit],
             "alternatives": strength_alts,
             "form_variants": form_vars,
             "brand_family_siblings": brand_family_rows,

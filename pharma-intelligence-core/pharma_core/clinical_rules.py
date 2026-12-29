@@ -4,13 +4,17 @@ from __future__ import annotations
 
 from collections import defaultdict
 from decimal import Decimal
+import re
 from typing import Any, Sequence
 
 from pharma_core.repository import GoldV2Repository
 
 _SEVERITY_RANK = {
     "contraindicated": 1,
+    "life_threatening": 1,
+    "life-threatening": 1,
     "major": 2,
+    "severe": 2,
     "high": 2,
     "unsafe": 2,
     "moderate": 3,
@@ -22,16 +26,61 @@ _SEVERITY_RANK = {
     "safe": 5,
 }
 
+_PATIENT_FLAG_ALIASES = {
+    "pregnant": "pregnancy",
+    "pregnancy": "pregnancy",
+    "lactating": "lactation",
+    "breastfeeding": "lactation",
+    "lactation": "lactation",
+    "renal": "kidney",
+    "renal_impairment": "kidney",
+    "kidney_disease": "kidney",
+    "kidney": "kidney",
+    "hepatic": "liver",
+    "hepatic_impairment": "liver",
+    "liver_disease": "liver",
+    "liver": "liver",
+    "alcohol": "alcohol",
+    "driving": "driving",
+}
+
+
+def _normalize_patient_flags(flags: Sequence[str] | None) -> set[str]:
+    out: set[str] = set()
+    for raw in flags or []:
+        tok = str(raw or "").strip().lower().replace(" ", "_")
+        if not tok:
+            continue
+        out.add(_PATIENT_FLAG_ALIASES.get(tok, tok))
+    return out
+
 
 def _severity_weight(raw: str | None) -> int:
-    return _SEVERITY_RANK.get(str(raw or "").strip().lower(), 4)
+    cleaned = str(raw or "").strip().lower()
+    # Both missing and unknown severities default to moderate/caution (3), never minor/low (4).
+    return _SEVERITY_RANK.get(cleaned, 3)
+
+
+def _with_severity_status(row: dict[str, Any], field: str = "severity") -> dict[str, Any]:
+    raw_sev = str(row.get(field) or "").strip().lower()
+    is_known = raw_sev in _SEVERITY_RANK
+    out = dict(row)
+    out["severity_status"] = "known" if is_known else "unclassified"
+    if not is_known:
+        out["severity_warning"] = "Severity is missing or unclassified in source evidence; clinical review required."
+    return out
 
 
 def _name_matches_regimen_target(interacting_name: str, other_tokens: set[str]) -> bool:
-    needle = interacting_name.strip().lower()
+    needle = re.sub(r"\s+", " ", interacting_name.strip().lower())
     if len(needle) < 3:
         return False
-    return any(needle == tok or needle in tok or tok in needle for tok in other_tokens if len(tok) >= 3)
+    pattern = re.compile(rf"(?<![a-z0-9]){re.escape(needle)}(?![a-z0-9])")
+    return any(
+        needle == tok or bool(pattern.search(tok))
+        for tok in other_tokens
+        if len(tok) >= 3
+    )
 
 
 class ClinicalRulesEngine:
@@ -159,12 +208,12 @@ class ClinicalRulesEngine:
 
         # 2. Pairwise ingredient interactions (canonical A < B)
         ing_interactions = sorted(
-            raw["ingredient_interactions"],
+            (_with_severity_status(x) for x in raw["ingredient_interactions"]),
             key=lambda x: _severity_weight(x.get("severity")),
         )
 
         # 3. Context-aware clinical-drug safety advice & food/drug interactions
-        norm_flags = {str(f).strip().lower() for f in (patient_flags or []) if str(f).strip()}
+        norm_flags = _normalize_patient_flags(patient_flags)
         safety_alerts: list[dict[str, Any]] = []
         for sa in raw["safety_advice"]:
             itype = str(sa.get("interaction_type") or "").strip().lower()
@@ -180,6 +229,32 @@ class ClinicalRulesEngine:
                         "description": sa.get("description"),
                         "source_code": sa.get("source_code"),
                         "matched_patient_flag": itype in norm_flags,
+                    }
+                )
+        for med in raw["resolved_drugs"]:
+            cid = med.get("clinical_drug_id")
+            if not cid:
+                continue
+            contra = str(med.get("contraindication") or "").strip()
+            if contra:
+                contra_l = contra.lower()
+                flag_hit = any(
+                    (f == "liver" and ("hepatic" in contra_l or "liver" in contra_l))
+                    or (f == "kidney" and ("renal" in contra_l or "kidney" in contra_l))
+                    or (f == "pregnancy" and "pregnan" in contra_l)
+                    or (f == "lactation" and ("lactat" in contra_l or "breast" in contra_l))
+                    or (f in contra_l)
+                    for f in norm_flags
+                )
+                safety_alerts.append(
+                    {
+                        "clinical_drug_id": cid,
+                        "canonical_name": cd_names.get(cid),
+                        "interaction_type": "abdm_contraindication",
+                        "status": "CONTRAINDICATED" if flag_hit else "CAUTION",
+                        "description": contra,
+                        "source_code": "abdm",
+                        "matched_patient_flag": flag_hit,
                     }
                 )
         safety_alerts.sort(key=lambda x: (not x["matched_patient_flag"], _severity_weight(x.get("status"))))
@@ -235,6 +310,14 @@ class ClinicalRulesEngine:
                 **di,
                 "canonical_name": cd_names.get(cid),
                 "match_basis": "typed_foreign_key" if matched_by_fk else ("drug_name_match" if matched_by_text else None),
+                "match_confidence_tier": (
+                    "validated_typed_match"
+                    if matched_by_fk
+                    else ("text_candidate_match" if matched_by_text else None)
+                ),
+                "is_candidate_match": bool(not matched_by_fk and matched_by_text),
+                "requires_clinical_review": bool(not matched_by_fk and matched_by_text)
+                or bool(di.get("requires_clinical_review")),
             }
             drug_alerts.append(entry)
             if matched_by_fk or matched_by_text:
@@ -330,17 +413,19 @@ class ClinicalRulesEngine:
                 or mdi.get("interacting_ingredient_id") in proposed_ing_set
             )
 
-        # 2. Allergy screening across all dissected active salts
+        # 2. Allergy screening across all dissected active salts (drug + direct ingredient inputs)
         norm_allergies = [str(a).strip().lower() for a in (allergy_ingredients or []) if str(a).strip()]
         allergy_alerts: list[dict[str, Any]] = []
         if norm_allergies:
             seen_allergy_keys: set[tuple[str, str]] = set()
-            for row in raw.get("drug_ingredients") or []:
+            all_ing_rows = list(raw.get("drug_ingredients") or []) + list(raw.get("direct_ingredients") or [])
+            for row in all_ing_rows:
                 iid = str(row.get("ingredient_id") or "")
                 iname = str(row.get("ingredient_name") or "").strip().lower()
                 for allergen in norm_allergies:
                     if allergen == iid.lower() or (len(allergen) >= 3 and (allergen in iname or iname in allergen)):
-                        key = (str(row.get("clinical_drug_id") or ""), iid)
+                        cd_id = str(row.get("clinical_drug_id") or "")
+                        key = (cd_id, iid)
                         if key not in seen_allergy_keys:
                             seen_allergy_keys.add(key)
                             allergy_alerts.append(
@@ -350,7 +435,7 @@ class ClinicalRulesEngine:
                                     "ingredient_id": iid,
                                     "ingredient_name": row.get("ingredient_name"),
                                     "clinical_drug_id": row.get("clinical_drug_id"),
-                                    "involves_proposed": row.get("clinical_drug_id") in proposed_cd_set,
+                                    "involves_proposed": (cd_id in proposed_cd_set) or (iid in proposed_ing_set),
                                     "alert": f"Patient allergy '{allergen}' matches active salt '{row.get('ingredient_name')}'.",
                                 }
                             )

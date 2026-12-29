@@ -4,10 +4,15 @@ from __future__ import annotations
 
 import argparse
 import csv
+from datetime import datetime, timezone
+import hashlib
+import json
 import logging
 import os
-import sys
 from pathlib import Path
+import sys
+from typing import Any
+import uuid
 
 import psycopg
 from dotenv import load_dotenv
@@ -26,9 +31,10 @@ def upload_abdm_raw_to_r2(
     *,
     bucket: str | None = None,
     raw_prefix: str = ABDM_RAW_PREFIX,
+    run_id: str | None = None,
     s3_client=None,
 ) -> list[str]:
-    """Upload all *Master.txt files and schema.sql from `data_dir` to R2 under `abdm/raw/`."""
+    """Upload ABDM *Master.txt files and schema.sql to immutable snapshot + latest keys in R2."""
     folder = Path(data_dir)
     if not folder.is_dir():
         raise R2PipelineError(f"ABDM folder not found: {folder.resolve()}")
@@ -44,15 +50,37 @@ def upload_abdm_raw_to_r2(
     if not files:
         raise R2PipelineError(f"No *Master.txt files found in {folder.resolve()}")
 
+    now_utc = datetime.now(timezone.utc)
+    snapshot_id = (run_id or "").strip() or f"{now_utc.strftime('%Y%m%dT%H%M%SZ')}_{uuid.uuid4().hex[:8]}"
     s3 = s3_client if s3_client is not None else get_s3_client()
     uploaded: list[str] = []
+    manifest_files: list[dict[str, Any]] = []
     prefix = raw_prefix.rstrip("/")
+    snapshot_prefix = f"{prefix}/snapshots/{snapshot_id}"
     for path in files:
-        key = f"{prefix}/{path.name}"
-        uri = upload_file_to_s3(path, bucket, key, s3_client=s3)
-        uploaded.append(uri)
+        sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
+        snap_key = f"{snapshot_prefix}/{path.name}"
+        latest_key = f"{prefix}/{path.name}"
+        snap_uri = upload_file_to_s3(path, bucket, snap_key, s3_client=s3)
+        upload_file_to_s3(path, bucket, latest_key, s3_client=s3)
+        uploaded.append(snap_uri)
+        manifest_files.append({"filename": path.name, "sha256": sha256, "bytes": path.stat().st_size, "snapshot_uri": snap_uri})
 
-    logger.info("Uploaded %d ABDM files -> s3://%s/%s/", len(uploaded), bucket, prefix)
+    manifest = {
+        "run_id": snapshot_id,
+        "uploaded_at": now_utc.isoformat(),
+        "source": "abdm",
+        "files": manifest_files,
+    }
+    manifest_key = f"{snapshot_prefix}/manifest.json"
+    s3.put_object(
+        Bucket=bucket,
+        Key=manifest_key,
+        Body=json.dumps(manifest, indent=2).encode("utf-8"),
+        ContentType="application/json",
+    )
+    uploaded.append(f"s3://{bucket}/{manifest_key}")
+    logger.info("Uploaded %d ABDM snapshot artifacts -> s3://%s/%s/", len(uploaded), bucket, snapshot_prefix)
     return uploaded
 
 

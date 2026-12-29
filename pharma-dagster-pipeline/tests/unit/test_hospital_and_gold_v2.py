@@ -92,6 +92,20 @@ def test_hospital_silver_normalizes_and_validates() -> None:
     assert no_strength["formulary_status"] == "active"
     assert no_strength["strength_raw"] is None
 
+    # Zero contract_price must not fall back to mrp
+    zero_cp = normalize_hospital_record(
+        {"local_drug_code": "HOSP-A-001", "local_name": "Free Sample", "mrp": 100, "contract_price": 0},
+        default_tenant_id="11111111-1111-1111-1111-111111111111",
+    )
+    assert zero_cp["contract_price"] == 0.0
+
+    # Fractional stock_qty must be rejected rather than truncated
+    with pytest.raises(ValueError, match="Fractional"):
+        normalize_hospital_record(
+            {"local_drug_code": "HOSP-A-002", "local_name": "Test", "stock_qty": 10.5},
+            default_tenant_id="11111111-1111-1111-1111-111111111111",
+        )
+
 
 def test_gold_v2_migrations_and_matching_helpers() -> None:
     v2_files = [p.name for p in list_migration_files(version="v2")]

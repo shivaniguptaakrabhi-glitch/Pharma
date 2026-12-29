@@ -17,7 +17,7 @@ def _build_test_client(*, rate_max: int = 50):
     cfg = load_config(
         {
             "AUTH_REQUIRED": "true",
-            "REST_API_KEYS": f"key-a:reader:{TENANT_A},key-b:reader:{TENANT_B},key-analyst:analyst:{TENANT_A},key-admin:admin:{TENANT_A}",
+            "REST_API_KEYS": f"key-a:reader:{TENANT_A}:delegate,key-b:reader:{TENANT_B}:delegate,key-analyst:analyst:{TENANT_A}:delegate,key-admin:admin:{TENANT_A}:delegate",
             "REDIS_ENABLED": "true",
             "REDIS_URL": "redis://localhost:6379/0",
             "RATE_LIMIT_MAX": str(rate_max),

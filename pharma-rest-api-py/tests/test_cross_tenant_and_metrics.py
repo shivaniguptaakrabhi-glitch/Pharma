@@ -47,14 +47,17 @@ def test_rest_metrics_endpoint_and_cross_tenant_jwt_isolation() -> None:
 
     repo = MagicMock()
     repo.readiness.return_value = {"status": "ok"}
-    repo.list_hospital_formulary.return_value = ([], 0)
+    repo.list_hospital_formulary.return_value = {"items": [], "total": 0}
+    repo.get_min_entitlement_ttl_hours.return_value = None
     repo.get_session_snapshot.return_value = {
         "tenant_id": "11111111-1111-1111-1111-111111111111",
         "role": "analyst",
         "allowed_sources": ["abdm", "tata_1mg", "hospital_a"],
         "allowed_classifications": ["public_catalog", "commercial_licensed", "restricted"],
+        "min_entitlement_ttl_hours": None,
     }
     cache = MagicMock()
+    cache.enabled = False
     cache.default_ttl_sec = 60
 
     app = create_app(config=cfg, repo=repo, cache=cache)
@@ -112,3 +115,9 @@ def test_rest_metrics_endpoint_and_cross_tenant_jwt_isolation() -> None:
     assert p_a.tenant_id == "11111111-1111-1111-1111-111111111111"
     assert p_b.tenant_id == "22222222-2222-2222-2222-222222222222"
     assert p_a.tenant_id != p_b.tenant_id
+
+    # Verify Tenant B HTTP request passes Tenant B's tenant_id (never Tenant A's) to the repository
+    resp_b = client.get("/v1/hospital/formulary", headers={"Authorization": f"Bearer {token_b}"})
+    assert resp_b.status_code == 200
+    assert repo.list_hospital_formulary.call_count == 1
+    assert repo.list_hospital_formulary.call_args.kwargs["tenant_id"] == "22222222-2222-2222-2222-222222222222"

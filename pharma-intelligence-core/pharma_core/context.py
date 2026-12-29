@@ -60,10 +60,11 @@ def parse_float(raw: str | None, default: float, min_val: float, max_val: float,
 class ApiKeyEntry:
     role: Role
     pinned_tenant_id: str | None = None
+    allow_subject_delegation: bool = False
 
 
 def parse_api_keys(raw: str) -> dict[str, ApiKeyEntry]:
-    """Parse 'key1:reader,key2:analyst:tenant_uuid,key3:admin' into ApiKeyEntry mappings."""
+    """Parse 'key1:reader,key2:analyst:tenant_uuid[:delegate],key3:admin' into ApiKeyEntry mappings."""
     mapping: dict[str, ApiKeyEntry] = {}
     for entry in raw.split(","):
         trimmed = entry.strip()
@@ -80,8 +81,13 @@ def parse_api_keys(raw: str) -> dict[str, ApiKeyEntry]:
         pinned_tenant: str | None = None
         if len(parts) >= 3 and parts[2]:
             pinned_tenant = str(UUID(parts[2]))
+        allow_delegation = len(parts) >= 4 and parts[3].lower() in ("delegate", "true", "1", "yes")
         if key:
-            mapping[key] = ApiKeyEntry(role=role, pinned_tenant_id=pinned_tenant)  # type: ignore[arg-type]
+            mapping[key] = ApiKeyEntry(
+                role=role,  # type: ignore[arg-type]
+                pinned_tenant_id=pinned_tenant,
+                allow_subject_delegation=allow_delegation,
+            )
     return mapping
 
 

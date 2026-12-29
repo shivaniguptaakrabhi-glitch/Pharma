@@ -71,7 +71,8 @@ class ClinicalQueriesMixin:
                     p.presentation_id::text AS presentation_id,
                     p.presentation_name,
                     cd.clinical_drug_id::text AS clinical_drug_id,
-                    cd.canonical_name
+                    cd.canonical_name,
+                    cd.contraindication
                 FROM {self.g}.presentations p
                 JOIN {self.g}.clinical_drugs cd ON cd.clinical_drug_id = p.clinical_drug_id
                 WHERE p.status = 'active'
@@ -94,7 +95,8 @@ class ClinicalQueriesMixin:
                         NULL::text AS presentation_id,
                         NULL::text AS presentation_name,
                         cd.clinical_drug_id::text AS clinical_drug_id,
-                        cd.canonical_name
+                        cd.canonical_name,
+                        cd.contraindication
                     FROM {self.g}.clinical_drugs cd
                     WHERE cd.status = 'active'
                       AND cd.clinical_drug_id = ANY(%s::uuid[])

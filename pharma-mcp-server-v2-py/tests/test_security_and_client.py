@@ -248,3 +248,94 @@ def test_rest_client_preserves_v1_path_prefix() -> None:
     client = PharmaRestApiClient(mcp_cfg)
     joined = client._client.base_url.join(client._resolve_path("/medicines/search"))
     assert str(joined) == "https://api.example.com/proxy/v1/medicines/search"
+
+
+def test_mcp_tenant_propagation_and_concurrent_isolation() -> None:
+    import asyncio
+    from starlette.applications import Starlette
+    from starlette.responses import JSONResponse
+    from starlette.routing import Route
+
+    from app.security import McpHttpSecurityMiddleware, ShortLivedJwtProvider
+
+    http_jwt_secret = "host-to-mcp-hs256-secret-32-chars-minimum!!"
+    upstream_secret = "upstream-secret-32-characters-minimum!!"
+    cfg = load_config(
+        {
+            "MCP_TRANSPORT": "streamable-http",
+            "MCP_HTTP_JWT_SECRET": http_jwt_secret,
+            "MCP_HTTP_JWT_ISSUER": "pharma-ai-host",
+            "MCP_HTTP_JWT_AUDIENCE": "pharma-mcp-server",
+            "PHARMA_API_AUTH_MODE": "jwt",
+            "PHARMA_API_JWT_SECRET": upstream_secret,
+            "PHARMA_API_TENANT_ID": "99999999-9999-9999-9999-999999999999",
+            "PHARMA_API_USER_SUBJECT": "fallback-svc",
+        }
+    )
+    provider = ShortLivedJwtProvider(cfg)
+
+    async def _echo_claims(_request):
+        await asyncio.sleep(0.01)
+        tok = provider.get_token()
+        decoded = jwt.decode(tok, upstream_secret, algorithms=["HS256"], audience=cfg.api_jwt_audience, issuer=cfg.api_jwt_issuer)
+        return JSONResponse({"sub": decoded["sub"], "tenant_id": decoded["tenant_id"]})
+
+    app = Starlette(routes=[Route("/probe", _echo_claims, methods=["GET"])])
+    app.add_middleware(McpHttpSecurityMiddleware, config=cfg)
+
+    now = int(time.time())
+    jwt_a = jwt.encode(
+        {"iss": "pharma-ai-host", "aud": "pharma-mcp-server", "sub": "doc-a", "tenant_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "iat": now, "exp": now + 60},
+        http_jwt_secret,
+        algorithm="HS256",
+    )
+    jwt_b = jwt.encode(
+        {"iss": "pharma-ai-host", "aud": "pharma-mcp-server", "sub": "doc-b", "tenant_id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "iat": now, "exp": now + 60},
+        http_jwt_secret,
+        algorithm="HS256",
+    )
+
+    async def _run_concurrent():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:3001") as ac:
+            ra, rb = await asyncio.gather(
+                ac.get("/probe", headers={"Authorization": f"Bearer {jwt_a}"}),
+                ac.get("/probe", headers={"Authorization": f"Bearer {jwt_b}"}),
+            )
+            assert ra.json() == {"sub": "doc-a", "tenant_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}
+            assert rb.json() == {"sub": "doc-b", "tenant_id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}
+            # Subsequent un-tenanted fallback should never inherit doc-a or doc-b
+            assert provider.get_token()
+            fallback_claims = jwt.decode(provider.get_token(), upstream_secret, algorithms=["HS256"], audience=cfg.api_jwt_audience, issuer=cfg.api_jwt_issuer)
+            assert fallback_claims["tenant_id"] == "99999999-9999-9999-9999-999999999999"
+
+    asyncio.run(_run_concurrent())
+
+
+def test_jwt_cache_key_includes_scopes_and_source_prompt_renders() -> None:
+    from app.security import _CALLER_CLAIMS, ShortLivedJwtProvider
+
+    secret = "upstream-jwt-secret-at-least-32-chars-long!!"
+    cfg = load_config({"PHARMA_API_JWT_SECRET": secret})
+    provider = ShortLivedJwtProvider(cfg)
+
+    tok_read = _CALLER_CLAIMS.set(
+        {"sub": "u1", "tenant_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "role": "reader", "scopes": ["pharma:read"]}
+    )
+    try:
+        t1 = provider.get_token()
+    finally:
+        _CALLER_CLAIMS.reset(tok_read)
+
+    tok_write = _CALLER_CLAIMS.set(
+        {"sub": "u1", "tenant_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "role": "reader", "scopes": ["pharma:read", "pharma:write"]}
+    )
+    try:
+        t2 = provider.get_token()
+    finally:
+        _CALLER_CLAIMS.reset(tok_write)
+
+    assert t1 != t2
+    c1 = jwt.decode(t1, secret, algorithms=["HS256"], audience=cfg.api_jwt_audience, issuer=cfg.api_jwt_issuer)
+    c2 = jwt.decode(t2, secret, algorithms=["HS256"], audience=cfg.api_jwt_audience, issuer=cfg.api_jwt_issuer)
+    assert c1["scopes"] == ["pharma:read"]
+    assert c2["scopes"] == ["pharma:read", "pharma:write"]

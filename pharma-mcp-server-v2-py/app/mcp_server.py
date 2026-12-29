@@ -856,7 +856,7 @@ def create_mcp_server(config: McpV2Config, client: PharmaRestApiClient) -> FastM
     def source_comparison_prompt(medicine_name_or_id: str) -> str:
         return (
             f"Compare source provenance for '{medicine_name_or_id}'.\n"
-            f"1. Call `search_medicines` for '{medicine_query}'.\n"
+            f"1. Call `search_medicines` for '{medicine_name_or_id}'.\n"
             "2. Call `get_medicine_sources` and `get_nomenclature_mapping` to list crosswalk confidence and license status."
         )
 

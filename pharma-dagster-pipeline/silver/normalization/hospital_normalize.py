@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 from uuid import UUID
 
@@ -33,10 +34,15 @@ def _parse_non_negative_float(raw: Any, field_name: str, *, default: float | Non
 def _parse_non_negative_int(raw: Any, field_name: str, *, default: int = 0) -> int:
     if raw is None or (isinstance(raw, str) and raw.strip() == ""):
         return default
+    if isinstance(raw, bool):
+        raise ValueError(f"Invalid integer value for {field_name}: {raw!r}")
     try:
-        val = int(float(raw))
+        fval = float(raw)
     except (TypeError, ValueError) as exc:
         raise ValueError(f"Invalid integer value for {field_name}: {raw!r}") from exc
+    if not math.isfinite(fval) or not fval.is_integer():
+        raise ValueError(f"Fractional or non-finite integer value for {field_name}: {raw!r}")
+    val = int(fval)
     if val < 0:
         raise ValueError(f"{field_name} cannot be negative: {val}")
     return val
@@ -111,7 +117,10 @@ def normalize_hospital_record(
     tata_1mg_id = norm_text(str(raw.get("tata_1mg_id") or raw.get("legacy_medicine_id") or "")) or None
 
     mrp = _parse_non_negative_float(raw.get("mrp"), "mrp", default=None)
-    contract_price = _parse_non_negative_float(raw.get("contract_price") or raw.get("procurement_cost"), "contract_price", default=mrp)
+    raw_contract = raw.get("contract_price")
+    if raw_contract is None or (isinstance(raw_contract, str) and raw_contract.strip() == ""):
+        raw_contract = raw.get("procurement_cost")
+    contract_price = _parse_non_negative_float(raw_contract, "contract_price", default=mrp)
     stock_qty = _parse_non_negative_int(raw.get("stock_qty"), "stock_qty", default=0)
     reorder_level = _parse_non_negative_int(raw.get("reorder_level"), "reorder_level", default=0)
     is_active = _parse_bool(raw.get("is_active"), default=True)

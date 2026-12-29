@@ -38,7 +38,7 @@ class SessionStore:
         self._db_path = Path(db_path) if db_path else None
         self._now = now_fn or (time.time if self._db_path is not None else time.monotonic)
         self._lock = threading.Lock()
-        self._sessions: dict[str, tuple[float, str, list[dict[str, Any]]]] = {}
+        self._sessions: dict[str, tuple[float, str, str, list[dict[str, Any]]]] = {}
         if self._db_path is not None:
             self._init_db()
             self._load_from_db()
@@ -54,29 +54,33 @@ class SessionStore:
                 """
                 CREATE TABLE IF NOT EXISTS host_sessions (
                     session_id TEXT PRIMARY KEY,
+                    owner_id TEXT NOT NULL DEFAULT 'default',
                     updated_epoch REAL NOT NULL,
                     updated_iso TEXT NOT NULL,
                     messages_json TEXT NOT NULL
                 )
                 """
             )
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(host_sessions)").fetchall()}
+            if "owner_id" not in cols:
+                conn.execute("ALTER TABLE host_sessions ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'default'")
             conn.commit()
 
     def _load_from_db(self) -> None:
         now = self._now()
         with self._connect_db() as conn:
             rows = conn.execute(
-                "SELECT session_id, updated_epoch, updated_iso, messages_json FROM host_sessions ORDER BY updated_epoch ASC"
+                "SELECT session_id, owner_id, updated_epoch, updated_iso, messages_json FROM host_sessions ORDER BY updated_epoch ASC"
             ).fetchall()
             expired_ids: list[str] = []
-            for sid, up_epoch, up_iso, raw_msgs in rows:
+            for sid, owner_id, up_epoch, up_iso, raw_msgs in rows:
                 if now - float(up_epoch) >= self._ttl_sec:
                     expired_ids.append(sid)
                     continue
                 try:
                     msgs = json.loads(raw_msgs)
                     if isinstance(msgs, list):
-                        self._sessions[sid] = (float(up_epoch), str(up_iso), msgs)
+                        self._sessions[sid] = (float(up_epoch), str(up_iso), str(owner_id or "default"), msgs)
                 except ValueError:
                     expired_ids.append(sid)
             if expired_ids:
@@ -89,7 +93,7 @@ class SessionStore:
             conn.commit()
 
     def _prune_expired(self, now: float) -> None:
-        expired = [sid for sid, (updated_at, _, _) in self._sessions.items() if now - updated_at >= self._ttl_sec]
+        expired = [sid for sid, (updated_at, _, _, _) in self._sessions.items() if now - updated_at >= self._ttl_sec]
         for sid in expired:
             del self._sessions[sid]
         if expired and self._db_path is not None:
@@ -97,12 +101,16 @@ class SessionStore:
                 conn.executemany("DELETE FROM host_sessions WHERE session_id = ?", [(x,) for x in expired])
                 conn.commit()
 
-    def get_history(self, session_id: str) -> list[dict[str, Any]]:
+    def get_history(self, session_id: str, *, owner_id: str | None = None) -> list[dict[str, Any]]:
         now = self._now()
         with self._lock:
             self._prune_expired(now)
             entry = self._sessions.get(session_id)
-            return [dict(m) for m in entry[2]] if entry else []
+            if not entry:
+                return []
+            if owner_id is not None and entry[2] != owner_id:
+                return []
+            return [dict(m) for m in entry[3]]
 
     def append_turn(
         self,
@@ -111,13 +119,17 @@ class SessionStore:
         model_text: str,
         *,
         tool_calls: list[dict[str, Any]] | None = None,
+        owner_id: str = "default",
     ) -> None:
         now = self._now()
         ts_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         with self._lock:
             self._prune_expired(now)
-            prev = self._sessions.pop(session_id, None)
-            existing = list(prev[2]) if prev is not None else []
+            prev = self._sessions.get(session_id)
+            if prev is not None and prev[2] != owner_id:
+                raise PermissionError("Session belongs to a different caller.")
+            self._sessions.pop(session_id, None)
+            existing = list(prev[3]) if prev is not None else []
             existing.append({"role": "user", "text": user_text})
             model_msg: dict[str, Any] = {"role": "model", "text": model_text}
             if tool_calls:
@@ -125,7 +137,7 @@ class SessionStore:
             existing.append(model_msg)
             trimmed = _trim_preserving_turn_boundaries(existing, self._max_messages)
             saved = [dict(m) for m in trimmed]
-            self._sessions[session_id] = (now, ts_iso, saved)
+            self._sessions[session_id] = (now, ts_iso, owner_id, saved)
             evicted: list[str] = []
             while len(self._sessions) > self._max_sessions:
                 oldest_sid = next(iter(self._sessions))
@@ -136,25 +148,28 @@ class SessionStore:
                 with self._connect_db() as conn:
                     conn.execute(
                         """
-                        INSERT INTO host_sessions (session_id, updated_epoch, updated_iso, messages_json)
-                        VALUES (?, ?, ?, ?)
+                        INSERT INTO host_sessions (session_id, owner_id, updated_epoch, updated_iso, messages_json)
+                        VALUES (?, ?, ?, ?, ?)
                         ON CONFLICT(session_id) DO UPDATE SET
+                            owner_id = excluded.owner_id,
                             updated_epoch = excluded.updated_epoch,
                             updated_iso = excluded.updated_iso,
                             messages_json = excluded.messages_json
                         """,
-                        (session_id, float(now), ts_iso, json.dumps(saved, ensure_ascii=False)),
+                        (session_id, owner_id, float(now), ts_iso, json.dumps(saved, ensure_ascii=False)),
                     )
                     if evicted:
                         conn.executemany("DELETE FROM host_sessions WHERE session_id = ?", [(x,) for x in evicted])
                     conn.commit()
 
-    def list_sessions(self, limit: int = 20) -> list[dict[str, Any]]:
+    def list_sessions(self, limit: int = 20, *, owner_id: str | None = None) -> list[dict[str, Any]]:
         now = self._now()
         with self._lock:
             self._prune_expired(now)
             items: list[dict[str, Any]] = []
-            for sid, (_, ts_iso, msgs) in reversed(list(self._sessions.items())):
+            for sid, (_, ts_iso, entry_owner, msgs) in reversed(list(self._sessions.items())):
+                if owner_id is not None and entry_owner != owner_id:
+                    continue
                 items.append(
                     {
                         "session_id": sid,
@@ -167,14 +182,19 @@ class SessionStore:
                     break
             return items
 
-    def delete(self, session_id: str) -> bool:
+    def delete(self, session_id: str, *, owner_id: str | None = None) -> bool:
         with self._lock:
-            removed = self._sessions.pop(session_id, None) is not None
+            entry = self._sessions.get(session_id)
+            if entry is None:
+                return False
+            if owner_id is not None and entry[2] != owner_id:
+                return False
+            del self._sessions[session_id]
             if self._db_path is not None:
                 with self._connect_db() as conn:
                     conn.execute("DELETE FROM host_sessions WHERE session_id = ?", (session_id,))
                     conn.commit()
-            return removed
+            return True
 
     def count(self) -> int:
         now = self._now()

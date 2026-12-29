@@ -465,7 +465,16 @@ def _load_abdm(target_conn: psycopg.Connection, abdm_dsn: str) -> dict[str, Any]
                 source_id, batch_id
             )
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-            ON CONFLICT (abdm_generic_sctid) DO NOTHING
+            ON CONFLICT (abdm_generic_sctid) DO UPDATE SET
+                canonical_name = EXCLUDED.canonical_name,
+                ingredient_count = EXCLUDED.ingredient_count,
+                dose_form_id = EXCLUDED.dose_form_id,
+                therapeutic_role = EXCLUDED.therapeutic_role,
+                indication = EXCLUDED.indication,
+                contraindication = EXCLUDED.contraindication,
+                abdm_classification = EXCLUDED.abdm_classification,
+                regulatory_source = EXCLUDED.regulatory_source,
+                batch_id = EXCLUDED.batch_id
             """,
             cd_rows,
             "abdm.clinical_drugs",
@@ -478,7 +487,10 @@ def _load_abdm(target_conn: psycopg.Connection, abdm_dsn: str) -> dict[str, Any]
                 entity_scope, batch_id, source_version, raw_hash
             )
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-            ON CONFLICT (source_record_uuid) DO NOTHING
+            ON CONFLICT (source_record_uuid) DO UPDATE SET
+                batch_id = EXCLUDED.batch_id,
+                source_version = EXCLUDED.source_version,
+                raw_hash = EXCLUDED.raw_hash
             """,
             smr_rows,
             "abdm.source_medicine_records(clinical_drugs)",
@@ -534,6 +546,17 @@ def _load_abdm(target_conn: psycopg.Connection, abdm_dsn: str) -> dict[str, Any]
                 seen_s.add(sid)
                 order += 1
                 cdi_rows.append((cd_u, ing_uuid_by_sctid[sid], order, ing_name_by_sctid[sid], SOURCE_ABDM_ID, BATCH_ABDM_ID))
+        with target_conn.cursor() as cur_tmp:
+            cur_tmp.execute(
+                "CREATE TEMP TABLE IF NOT EXISTS _tmp_abdm_cdi (clinical_drug_id uuid, ingredient_id uuid) ON COMMIT DROP"
+            )
+            cur_tmp.execute("TRUNCATE _tmp_abdm_cdi")
+            _executemany_batched(
+                cur_tmp,
+                "INSERT INTO _tmp_abdm_cdi (clinical_drug_id, ingredient_id) VALUES (%s, %s)",
+                [(r[0], r[1]) for r in cdi_rows],
+                "abdm.tmp_cdi",
+            )
         _executemany_batched(
             dst,
             """
@@ -541,10 +564,26 @@ def _load_abdm(target_conn: psycopg.Connection, abdm_dsn: str) -> dict[str, Any]
                 clinical_drug_id, ingredient_id, ingredient_order, ingredient_name, source_id, batch_id
             )
             VALUES (%s, %s, %s, %s, %s, %s)
-            ON CONFLICT (clinical_drug_id, ingredient_id) DO NOTHING
+            ON CONFLICT (clinical_drug_id, ingredient_id) DO UPDATE SET
+                ingredient_order = EXCLUDED.ingredient_order,
+                ingredient_name = EXCLUDED.ingredient_name,
+                batch_id = EXCLUDED.batch_id
             """,
             cdi_rows,
             "abdm.clinical_drug_ingredients",
+        )
+        dst.execute(
+            """
+            DELETE FROM gold.clinical_drug_ingredients cdi
+            WHERE cdi.source_id = %s
+              AND EXISTS (SELECT 1 FROM _tmp_abdm_cdi t WHERE t.clinical_drug_id = cdi.clinical_drug_id)
+              AND NOT EXISTS (
+                  SELECT 1 FROM _tmp_abdm_cdi t
+                  WHERE t.clinical_drug_id = cdi.clinical_drug_id
+                    AND t.ingredient_id = cdi.ingredient_id
+              )
+            """,
+            (SOURCE_ABDM_ID,),
         )
         target_conn.commit()
 
@@ -630,41 +669,75 @@ def _match_abdm_clinical_drug(
     """Deterministically match a Tata 1mg medicine to an ABDM clinical_drug using Canonical Identity Rules."""
     if not dedup_ings:
         return None
-    candidates = abdm_cd_sctid_index.get(sctid_key) if (sctid_key and abdm_cd_sctid_index) else None
-    if not candidates:
+    used_sctid_lookup = False
+    if sctid_key and abdm_cd_sctid_index:
+        used_sctid_lookup = True
+        candidates = abdm_cd_sctid_index.get(sctid_key)
+    else:
         base_key = tuple(sorted(_base_substance(item[2]) for item in dedup_ings))
         candidates = abdm_cd_index.get(base_key)
     if not candidates:
         return None
 
-    onemg_strengths: list[tuple[float, str]] = []
-    for _ing_u, _ord, _ing_name, _s_raw, s_val, s_unit, s_mg in dedup_ings:
+    onemg_strengths_by_ing: list[tuple[str, str, float, str]] = []
+    for _ing_u, _ord, ing_name, _s_raw, s_val, s_unit, s_mg in dedup_ings:
         n_val, n_unit, calc_mg = _norm_unit(s_val, s_unit)
         use_mg = float(s_mg) if s_mg is not None else calc_mg
+        ing_full = re.sub(r"\s+", " ", (ing_name or "").strip().lower())
+        ing_k = _base_substance(ing_name)
         if use_mg is not None:
-            onemg_strengths.append((round(use_mg, 4), "mg"))
+            onemg_strengths_by_ing.append((ing_full, ing_k, round(use_mg, 4), "mg"))
         elif n_val is not None and n_unit:
-            onemg_strengths.append((round(float(n_val), 4), n_unit))
-    if len(onemg_strengths) != len(dedup_ings):
+            onemg_strengths_by_ing.append((ing_full, ing_k, round(float(n_val), 4), n_unit))
+    if len(onemg_strengths_by_ing) != len(dedup_ings):
         return None
-    onemg_strengths.sort()
+    onemg_strengths = sorted((v, u) for _, _, v, u in onemg_strengths_by_ing)
 
     onemg_form = _form_family(dosage_form or med_name)
     onemg_rel = _release_tag(f"{dosage_form or ''} {med_name or ''}")
+    if not onemg_form:
+        return None
 
-    for abdm_uid, abdm_sctid, _abdm_name, abdm_form, abdm_rel, abdm_strengths in candidates:
+    matches: list[tuple[str, int]] = []
+    seen_uids: set[str] = set()
+    for abdm_uid, abdm_sctid, abdm_name, abdm_form, abdm_rel, abdm_strengths in candidates:
         if len(abdm_strengths) != len(onemg_strengths):
             continue
+        if not abdm_form or onemg_form != abdm_form:
+            continue
+        if onemg_rel != abdm_rel:
+            continue
+        # When matching by name fallback (no SCTID), disallow silent salt-stripping mismatches
+        if not used_sctid_lookup and abdm_name:
+            abdm_low = abdm_name.lower()
+            if not all(
+                (ifull == ik) or (ifull in abdm_low)
+                for ifull, ik, _ov, _ou in onemg_strengths_by_ing
+                if ifull
+            ):
+                continue
+        # For multi-ingredient drugs, verify each ingredient's own strength appears in abdm_name when available
+        if len(onemg_strengths_by_ing) > 1 and abdm_name:
+            abdm_low = abdm_name.lower()
+            if not all(
+                any(
+                    abs(av - ov) <= max(0.01, ov * 0.01) and au == ou
+                    for av, au in abdm_strengths
+                )
+                and (not ik or ik in abdm_low or sctid_key is not None)
+                for _ifull, ik, ov, ou in onemg_strengths_by_ing
+            ):
+                continue
         if not all(
             au == ou and abs(av - ov) <= max(0.01, ov * 0.01)
             for (av, au), (ov, ou) in zip(abdm_strengths, onemg_strengths)
         ):
             continue
-        if onemg_form and abdm_form and onemg_form != abdm_form:
-            continue
-        if onemg_rel != abdm_rel:
-            continue
-        return abdm_uid, abdm_sctid
+        if abdm_uid not in seen_uids:
+            seen_uids.add(abdm_uid)
+            matches.append((abdm_uid, abdm_sctid))
+    if len(matches) == 1:
+        return matches[0]
     return None
 
 
@@ -824,7 +897,7 @@ def _load_onemg(target_conn: psycopg.Connection, onemg_dsn: str, abdm_maps: dict
                 cw_conf = 0.9500
             else:
                 cd_u = str(uuid.uuid5(_NS, f"onemg:clinical_drug:{med_id}"))
-                cw_conf = 0.9000
+                cw_conf = 0.0000
 
             bd_u = str(uuid.uuid5(_NS, f"onemg:branded_drug:{med_id}"))
             p_u = str(uuid.uuid5(_NS, f"onemg:presentation:{med_id}"))
@@ -911,7 +984,11 @@ def _load_onemg(target_conn: psycopg.Connection, onemg_dsn: str, abdm_maps: dict
                 branded_drug_id, clinical_drug_id, supplier_id, brand_drug_name, source_id, batch_id
             )
             VALUES (%s, %s, %s, %s, %s, %s)
-            ON CONFLICT (branded_drug_id) DO NOTHING
+            ON CONFLICT (branded_drug_id) DO UPDATE SET
+                clinical_drug_id = EXCLUDED.clinical_drug_id,
+                supplier_id = EXCLUDED.supplier_id,
+                brand_drug_name = EXCLUDED.brand_drug_name,
+                batch_id = EXCLUDED.batch_id
             """,
             bd_rows,
             "onemg.branded_drugs",
@@ -925,7 +1002,17 @@ def _load_onemg(target_conn: psycopg.Connection, onemg_dsn: str, abdm_maps: dict
                 source_id, batch_id
             )
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-            ON CONFLICT (presentation_id) DO NOTHING
+            ON CONFLICT (presentation_id) DO UPDATE SET
+                clinical_drug_id = EXCLUDED.clinical_drug_id,
+                branded_drug_id = EXCLUDED.branded_drug_id,
+                manufacturer_id = EXCLUDED.manufacturer_id,
+                marketer_id = EXCLUDED.marketer_id,
+                presentation_name = EXCLUDED.presentation_name,
+                pack_quantity = EXCLUDED.pack_quantity,
+                pack_unit = EXCLUDED.pack_unit,
+                packaging_type = EXCLUDED.packaging_type,
+                prescription_required = EXCLUDED.prescription_required,
+                batch_id = EXCLUDED.batch_id
             """,
             pres_rows,
             "onemg.presentations",
@@ -939,7 +1026,13 @@ def _load_onemg(target_conn: psycopg.Connection, onemg_dsn: str, abdm_maps: dict
                 source_updated_at, fresh_until
             )
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-            ON CONFLICT (source_record_uuid) DO NOTHING
+            ON CONFLICT (source_record_uuid) DO UPDATE SET
+                batch_id = EXCLUDED.batch_id,
+                source_version = EXCLUDED.source_version,
+                raw_object_uri = EXCLUDED.raw_object_uri,
+                raw_hash = EXCLUDED.raw_hash,
+                source_updated_at = EXCLUDED.source_updated_at,
+                fresh_until = EXCLUDED.fresh_until
             """,
             smr_rows,
             "onemg.source_medicine_records",
@@ -953,7 +1046,13 @@ def _load_onemg(target_conn: psycopg.Connection, onemg_dsn: str, abdm_maps: dict
                 verification_status, batch_id, row_hash
             )
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-            ON CONFLICT (crosswalk_id) DO NOTHING
+            ON CONFLICT (crosswalk_id) DO UPDATE SET
+                presentation_id = EXCLUDED.presentation_id,
+                match_method = EXCLUDED.match_method,
+                confidence_score = EXCLUDED.confidence_score,
+                verification_status = EXCLUDED.verification_status,
+                batch_id = EXCLUDED.batch_id,
+                row_hash = EXCLUDED.row_hash
             """,
             cw_rows,
             "onemg.canonical_crosswalk",
@@ -969,7 +1068,20 @@ def _load_onemg(target_conn: psycopg.Connection, onemg_dsn: str, abdm_maps: dict
                 content_hash, row_hash
             )
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s)
-            ON CONFLICT (source_record_uuid) DO NOTHING
+            ON CONFLICT (source_record_uuid) DO UPDATE SET
+                batch_id = EXCLUDED.batch_id,
+                source_title = EXCLUDED.source_title,
+                raw_salt_text = EXCLUDED.raw_salt_text,
+                source_url = EXCLUDED.source_url,
+                mrp = EXCLUDED.mrp,
+                price_per_unit = EXCLUDED.price_per_unit,
+                availability_status = EXCLUDED.availability_status,
+                fresh_until = EXCLUDED.fresh_until,
+                verification_status = EXCLUDED.verification_status,
+                source_updated_at = EXCLUDED.source_updated_at,
+                additional_data = EXCLUDED.additional_data,
+                content_hash = EXCLUDED.content_hash,
+                row_hash = EXCLUDED.row_hash
             """,
             offer_rows,
             "onemg.source_offers",
@@ -1341,7 +1453,16 @@ def _load_abdm_from_silver(target_conn: psycopg.Connection, silver_abdm_schema: 
             )
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (abdm_generic_sctid) DO UPDATE SET
-                salt_composition_display = COALESCE(EXCLUDED.salt_composition_display, gold.clinical_drugs.salt_composition_display)
+                canonical_name = EXCLUDED.canonical_name,
+                salt_composition_display = COALESCE(EXCLUDED.salt_composition_display, gold.clinical_drugs.salt_composition_display),
+                ingredient_count = EXCLUDED.ingredient_count,
+                dose_form_id = EXCLUDED.dose_form_id,
+                therapeutic_role = EXCLUDED.therapeutic_role,
+                indication = EXCLUDED.indication,
+                contraindication = EXCLUDED.contraindication,
+                abdm_classification = EXCLUDED.abdm_classification,
+                regulatory_source = EXCLUDED.regulatory_source,
+                batch_id = EXCLUDED.batch_id
             """,
             cd_rows,
             "silver_abdm.clinical_drugs",
@@ -1381,12 +1502,56 @@ def _load_abdm_from_silver(target_conn: psycopg.Connection, silver_abdm_schema: 
                 for gs, rs in src.fetchall()
                 if int(gs) in cd_by_sctid and int(rs) in rt_by_sctid
             ]
+            if cd_by_sctid:
+                with target_conn.cursor() as cur_cd_tmp:
+                    cur_cd_tmp.execute(
+                        "CREATE TEMP TABLE IF NOT EXISTS _tmp_abdm_cd_sil (clinical_drug_id uuid PRIMARY KEY) ON COMMIT DROP"
+                    )
+                    cur_cd_tmp.execute("TRUNCATE _tmp_abdm_cd_sil")
+                    _executemany_batched(
+                        cur_cd_tmp,
+                        "INSERT INTO _tmp_abdm_cd_sil (clinical_drug_id) VALUES (%s) ON CONFLICT DO NOTHING",
+                        [(cid,) for cid in cd_by_sctid.values()],
+                        "silver_abdm.tmp_cd_all",
+                    )
+            if cdr_rows:
+                with target_conn.cursor() as cur_rt_tmp:
+                    cur_rt_tmp.execute(
+                        "CREATE TEMP TABLE IF NOT EXISTS _tmp_abdm_cdr_sil (clinical_drug_id uuid, route_id uuid) ON COMMIT DROP"
+                    )
+                    cur_rt_tmp.execute("TRUNCATE _tmp_abdm_cdr_sil")
+                    _executemany_batched(
+                        cur_rt_tmp,
+                        "INSERT INTO _tmp_abdm_cdr_sil (clinical_drug_id, route_id) VALUES (%s, %s)",
+                        [(r[0], r[1]) for r in cdr_rows],
+                        "silver_abdm.tmp_cdr",
+                    )
             _executemany_batched(
                 dst,
                 "INSERT INTO gold.clinical_drug_routes (clinical_drug_id, route_id, source_id, batch_id) VALUES (%s, %s, %s, %s) ON CONFLICT (clinical_drug_id, route_id) DO NOTHING",
                 cdr_rows,
                 "silver_abdm.clinical_drug_routes",
             )
+            if cd_by_sctid:
+                dst.execute(
+                    """
+                    DELETE FROM gold.clinical_drug_routes cdr
+                    WHERE cdr.source_id = %s
+                      AND EXISTS (SELECT 1 FROM _tmp_abdm_cd_sil c WHERE c.clinical_drug_id = cdr.clinical_drug_id)
+                      AND NOT EXISTS (
+                          SELECT 1 FROM _tmp_abdm_cdr_sil t
+                          WHERE t.clinical_drug_id = cdr.clinical_drug_id AND t.route_id = cdr.route_id
+                      )
+                    """,
+                    (SOURCE_ABDM_ID,),
+                ) if cdr_rows else dst.execute(
+                    """
+                    DELETE FROM gold.clinical_drug_routes cdr
+                    WHERE cdr.source_id = %s
+                      AND EXISTS (SELECT 1 FROM _tmp_abdm_cd_sil c WHERE c.clinical_drug_id = cdr.clinical_drug_id)
+                    """,
+                    (SOURCE_ABDM_ID,),
+                )
 
         cdi_rows = []
         for gs, pairs in gs_by_generic.items():
@@ -1411,6 +1576,18 @@ def _load_abdm_from_silver(target_conn: psycopg.Connection, silver_abdm_schema: 
                         use_raw, use_val, use_unit, final_mg, n_val, n_unit, use_d_val, use_d_unit,
                         SOURCE_ABDM_ID, BATCH_ABDM_ID,
                     ))
+        if cdi_rows:
+            with target_conn.cursor() as cur_ing_tmp:
+                cur_ing_tmp.execute(
+                    "CREATE TEMP TABLE IF NOT EXISTS _tmp_abdm_cdi_sil (clinical_drug_id uuid, ingredient_id uuid) ON COMMIT DROP"
+                )
+                cur_ing_tmp.execute("TRUNCATE _tmp_abdm_cdi_sil")
+                _executemany_batched(
+                    cur_ing_tmp,
+                    "INSERT INTO _tmp_abdm_cdi_sil (clinical_drug_id, ingredient_id) VALUES (%s, %s)",
+                    [(r[0], r[1]) for r in cdi_rows],
+                    "silver_abdm.tmp_cdi",
+                )
         _executemany_batched(
             dst,
             """
@@ -1422,6 +1599,8 @@ def _load_abdm_from_silver(target_conn: psycopg.Connection, silver_abdm_schema: 
             )
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (clinical_drug_id, ingredient_id) DO UPDATE SET
+                ingredient_order = EXCLUDED.ingredient_order,
+                ingredient_name = EXCLUDED.ingredient_name,
                 strength_raw = COALESCE(EXCLUDED.strength_raw, gold.clinical_drug_ingredients.strength_raw),
                 strength_value = COALESCE(EXCLUDED.strength_value, gold.clinical_drug_ingredients.strength_value),
                 strength_unit = COALESCE(EXCLUDED.strength_unit, gold.clinical_drug_ingredients.strength_unit),
@@ -1429,11 +1608,32 @@ def _load_abdm_from_silver(target_conn: psycopg.Connection, silver_abdm_schema: 
                 normalized_value = COALESCE(EXCLUDED.normalized_value, gold.clinical_drug_ingredients.normalized_value),
                 normalized_unit = COALESCE(EXCLUDED.normalized_unit, gold.clinical_drug_ingredients.normalized_unit),
                 denominator_value = COALESCE(EXCLUDED.denominator_value, gold.clinical_drug_ingredients.denominator_value),
-                denominator_unit = COALESCE(EXCLUDED.denominator_unit, gold.clinical_drug_ingredients.denominator_unit)
+                denominator_unit = COALESCE(EXCLUDED.denominator_unit, gold.clinical_drug_ingredients.denominator_unit),
+                batch_id = EXCLUDED.batch_id
             """,
             cdi_rows,
             "silver_abdm.clinical_drug_ingredients",
         )
+        if cd_by_sctid:
+            dst.execute(
+                """
+                DELETE FROM gold.clinical_drug_ingredients cdi
+                WHERE cdi.source_id = %s
+                  AND EXISTS (SELECT 1 FROM _tmp_abdm_cd_sil c WHERE c.clinical_drug_id = cdi.clinical_drug_id)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM _tmp_abdm_cdi_sil t
+                      WHERE t.clinical_drug_id = cdi.clinical_drug_id AND t.ingredient_id = cdi.ingredient_id
+                  )
+                """,
+                (SOURCE_ABDM_ID,),
+            ) if cdi_rows else dst.execute(
+                """
+                DELETE FROM gold.clinical_drug_ingredients cdi
+                WHERE cdi.source_id = %s
+                  AND EXISTS (SELECT 1 FROM _tmp_abdm_cd_sil c WHERE c.clinical_drug_id = cdi.clinical_drug_id)
+                """,
+                (SOURCE_ABDM_ID,),
+            )
 
         if _table_exists(target_conn, silver_abdm_schema, "abdm_branded_drugs"):
             src.execute(
@@ -1502,11 +1702,13 @@ def _load_hospital_from_silver(
 
     s_id = sql.Identifier(silver_hospital_schema)
     loaded = 0
+    seen_codes_by_tenant: dict[str, set[str]] = {}
     with target_conn.cursor() as src, target_conn.cursor() as dst:
         src.execute(sql.SQL("SELECT tenant_id, tenant_code, tenant_name FROM {s}.hospital_tenants").format(s=s_id))
         tenants = src.fetchall()
         for tid, tcode, tname in tenants:
             tid_s = str(tid)
+            seen_codes_by_tenant.setdefault(tid_s, set())
             src_uid = str(uuid.uuid5(_NS, f"source:hospital:{tcode}"))
             batch_uid = str(uuid.uuid5(_NS, f"batch:hospital:{tcode}:silver"))
             dst.execute(
@@ -1556,6 +1758,7 @@ def _load_hospital_from_silver(
             abdm_gs, onemg_id, mrp, c_price, stock_qty, aliases_json, raw_hash, row_hash
         ) in src.fetchall():
             tid_s = str(tid)
+            seen_codes_by_tenant.setdefault(tid_s, set()).add(local_code)
             src_uid = str(uuid.uuid5(_NS, f"source:hospital:{tcode}"))
             batch_uid = str(uuid.uuid5(_NS, f"batch:hospital:{tcode}:silver"))
 
@@ -1631,7 +1834,10 @@ def _load_hospital_from_silver(
                 )
                 VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (tenant_id, local_drug_code) DO UPDATE
-                SET clinical_drug_id = EXCLUDED.clinical_drug_id,
+                SET source_record_uuid = EXCLUDED.source_record_uuid,
+                    source_id = EXCLUDED.source_id,
+                    batch_id = EXCLUDED.batch_id,
+                    clinical_drug_id = EXCLUDED.clinical_drug_id,
                     branded_drug_id = EXCLUDED.branded_drug_id,
                     presentation_id = EXCLUDED.presentation_id,
                     local_name = EXCLUDED.local_name,
@@ -1650,7 +1856,9 @@ def _load_hospital_from_silver(
                 )
                 VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (tenant_id, formulary_id) DO UPDATE
-                SET mrp = EXCLUDED.mrp,
+                SET source_id = EXCLUDED.source_id,
+                    batch_id = EXCLUDED.batch_id,
+                    mrp = EXCLUDED.mrp,
                     procurement_cost = EXCLUDED.procurement_cost,
                     stock_qty = EXCLUDED.stock_qty,
                     availability_status = EXCLUDED.availability_status,
@@ -1670,7 +1878,10 @@ def _load_hospital_from_silver(
                 ),
             )
             parsed_aliases = json.loads(aliases_json) if isinstance(aliases_json, str) else (aliases_json or [])
+            current_alias_ids: list[str] = []
             for alias_txt in parsed_aliases:
+                alias_uid = str(uuid.uuid5(_NS, f"ha:{tid_s}:{local_code}:{alias_txt}"))
+                current_alias_ids.append(alias_uid)
                 dst.execute(
                     """
                     INSERT INTO gold.hospital_aliases (
@@ -1678,10 +1889,12 @@ def _load_hospital_from_silver(
                         alias_text, alias_kind, source_id, batch_id
                     )
                     VALUES (%s, %s, %s, %s, %s, 'local_name', %s, %s)
-                    ON CONFLICT (alias_id) DO NOTHING
+                    ON CONFLICT (alias_id) DO UPDATE
+                    SET presentation_id = EXCLUDED.presentation_id,
+                        batch_id = EXCLUDED.batch_id
                     """,
                     (
-                        str(uuid.uuid5(_NS, f"ha:{tid_s}:{local_code}:{alias_txt}")),
+                        alias_uid,
                         tid_s,
                         formulary_uid,
                         pres_id,
@@ -1690,7 +1903,84 @@ def _load_hospital_from_silver(
                         batch_uid,
                     ),
                 )
+            if current_alias_ids:
+                dst.execute(
+                    """
+                    DELETE FROM gold.hospital_aliases
+                    WHERE tenant_id = %s
+                      AND formulary_id = %s
+                      AND NOT (alias_id = ANY(%s::uuid[]))
+                    """,
+                    (tid_s, formulary_uid, current_alias_ids),
+                )
+            else:
+                dst.execute(
+                    "DELETE FROM gold.hospital_aliases WHERE tenant_id = %s AND formulary_id = %s",
+                    (tid_s, formulary_uid),
+                )
             loaded += 1
+
+        # Reconcile formulary items, pricing/stock, and aliases removed from Silver for each tenant
+        for tid_s, active_codes in seen_codes_by_tenant.items():
+            if active_codes:
+                code_list = sorted(active_codes)
+                dst.execute(
+                    """
+                    UPDATE gold.hospital_formulary
+                    SET is_active = FALSE,
+                        formulary_status = 'retired'
+                    WHERE tenant_id = %s
+                      AND NOT (local_drug_code = ANY(%s))
+                      AND (is_active = TRUE OR formulary_status <> 'retired')
+                    """,
+                    (tid_s, code_list),
+                )
+                dst.execute(
+                    """
+                    UPDATE gold.hospital_pricing_stock hps
+                    SET stock_qty = 0,
+                        availability_status = 'out_of_stock'
+                    FROM gold.hospital_formulary hf
+                    WHERE hps.formulary_id = hf.formulary_id
+                      AND hps.tenant_id = %s
+                      AND NOT (hf.local_drug_code = ANY(%s))
+                    """,
+                    (tid_s, code_list),
+                )
+                dst.execute(
+                    """
+                    DELETE FROM gold.hospital_aliases ha
+                    USING gold.hospital_formulary hf
+                    WHERE ha.formulary_id = hf.formulary_id
+                      AND ha.tenant_id = %s
+                      AND NOT (hf.local_drug_code = ANY(%s))
+                    """,
+                    (tid_s, code_list),
+                )
+            else:
+                dst.execute(
+                    """
+                    UPDATE gold.hospital_formulary
+                    SET is_active = FALSE,
+                        formulary_status = 'retired'
+                    WHERE tenant_id = %s
+                      AND (is_active = TRUE OR formulary_status <> 'retired')
+                    """,
+                    (tid_s,),
+                )
+                dst.execute(
+                    """
+                    UPDATE gold.hospital_pricing_stock
+                    SET stock_qty = 0,
+                        availability_status = 'out_of_stock'
+                    WHERE tenant_id = %s
+                    """,
+                    (tid_s,),
+                )
+                dst.execute(
+                    "DELETE FROM gold.hospital_aliases WHERE tenant_id = %s",
+                    (tid_s,),
+                )
         target_conn.commit()
     return loaded
 
@@ -1721,10 +2011,12 @@ def sync_gold_v2_from_silver(
         hospital_loaded = _load_hospital_from_silver(conn, abdm_maps, silver_hospital_schema=silver_hospital_schema)
         metrics = compute_gold_v2_quality_metrics(conn)
 
+    cache_invalidated = _bump_cache_epoch_after_gold_publish()
     return {
         "migrations_applied": mig_res.get("applied", []),
         "abdm_clinical_drugs_loaded": len(abdm_maps["cd_by_sctid"]),
         "hospital_items_loaded": hospital_loaded,
+        "cache_invalidated": cache_invalidated,
         **metrics,
     }
 
@@ -1737,12 +2029,18 @@ def compute_gold_v2_quality_metrics(conn: psycopg.Connection) -> dict[str, Any]:
         cur.execute(
             """
             SELECT
-                count(*) FILTER (WHERE s.source_code = 'tata_1mg' AND cw.verification_status IN ('auto_approved', 'approved')) AS verified_1mg,
+                count(*) FILTER (
+                    WHERE s.source_code = 'tata_1mg'
+                      AND cw.verification_status IN ('auto_approved', 'approved')
+                      AND cd.abdm_generic_sctid IS NOT NULL
+                ) AS verified_1mg,
                 count(*) FILTER (WHERE s.source_code = 'tata_1mg') AS total_1mg,
                 count(*) FILTER (WHERE cw.verification_status = 'pending_review') AS unreviewed_total
             FROM gold.canonical_crosswalk cw
             JOIN gold.source_medicine_records smr ON smr.source_record_uuid = cw.source_record_uuid
             JOIN gold.sources s ON s.source_id = smr.source_id
+            LEFT JOIN gold.presentations p ON p.presentation_id = cw.presentation_id
+            LEFT JOIN gold.clinical_drugs cd ON cd.clinical_drug_id = COALESCE(cw.clinical_drug_id, p.clinical_drug_id)
             WHERE cw.mapping_validity_status = 'current'
             """
         )
@@ -1758,7 +2056,7 @@ def compute_gold_v2_quality_metrics(conn: psycopg.Connection) -> dict[str, Any]:
         )
         orphan_crosswalks = int(cur.fetchone()[0])
 
-    auto_link_rate = round(verified_1mg / total_1mg, 4) if total_1mg > 0 else 1.0
+    auto_link_rate = round(verified_1mg / total_1mg, 4) if total_1mg > 0 else 0.0
     alerts: list[str] = []
     if total_pres == 0:
         alerts.append("gold_v2_empty_presentations")
@@ -1839,7 +2137,29 @@ def build_gold_v2(
             ):
                 cur.execute(sql.SQL("SELECT count(*) FROM gold.{}").format(sql.Identifier(tbl)))
                 counts[tbl] = int(cur.fetchone()[0])
+    _bump_cache_epoch_after_gold_publish()
     return counts
+
+
+def _bump_cache_epoch_after_gold_publish() -> bool:
+    """Invalidate distributed Redis catalog cache epochs after Gold v2 publication."""
+    if os.getenv("REDIS_ENABLED", "").strip().lower() not in {"1", "true", "yes"}:
+        return False
+    redis_url = (os.getenv("REDIS_URL") or "").strip()
+    if not redis_url:
+        return False
+    try:
+        import redis
+        from pharma_core.cache import RedisCacheManager
+
+        client = redis.Redis.from_url(redis_url, decode_responses=True, socket_timeout=2.0)
+        mgr = RedisCacheManager(client, key_prefix=os.getenv("REDIS_KEY_PREFIX") or "pharma:v2")
+        mgr.bump_catalog_epoch()
+        logger.info("Bumped Redis catalog cache epoch after Gold v2 publication.")
+        return True
+    except Exception as exc:
+        logger.warning("Redis catalog cache epoch bump skipped: %s", exc)
+        return False
 
 
 def main() -> None:

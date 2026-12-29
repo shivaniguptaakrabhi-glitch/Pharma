@@ -149,7 +149,11 @@ def authenticate_headers(
             tenant_id = entry.pinned_tenant_id
         else:
             tenant_id = _parse_uuid_strict(hdr_tenant, "X-Tenant-ID")
-        user_sub = hdrs.get("x-user-subject", "").strip() or f"api-key:{prefix}"
+        user_sub = (
+            (hdrs.get("x-user-subject", "").strip() or f"api-key:{prefix}")
+            if entry.allow_subject_delegation
+            else f"api-key:{prefix}"
+        )
         return (
             AuthPrincipal(
                 sub=user_sub,
@@ -167,7 +171,7 @@ def authenticate_headers(
     if not config.auth_required:
         hdr_tenant = hdrs.get("x-tenant-id", "").strip()
         tenant_id = _parse_uuid_strict(hdr_tenant, "X-Tenant-ID") if hdr_tenant else None
-        user_sub = hdrs.get("x-user-subject", "").strip() or "anonymous"
+        user_sub = "anonymous"
         return AuthPrincipal(sub=user_sub, tenant_id=tenant_id, role="reader", scopes=(), auth_method="none"), req_id
 
     raise UnauthenticatedError("Missing authentication credentials (Authorization Bearer JWT or X-API-Key).")

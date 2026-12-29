@@ -295,7 +295,7 @@ def test_live_postgres_v2_rls_entitlements_and_redis_cache() -> None:
                 {
                     "GOLD_SCHEMA": TEST_SCHEMA,
                     "AUTH_REQUIRED": "true",
-                    "REST_API_KEYS": f"key-a:reader:{TENANT_A},key-b:reader:{TENANT_B}",
+                    "REST_API_KEYS": f"key-a:reader:{TENANT_A}:delegate,key-b:reader:{TENANT_B}:delegate",
                     "RATE_LIMIT_MAX": "100",
                 }
             )

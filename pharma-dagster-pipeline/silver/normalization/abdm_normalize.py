@@ -147,15 +147,21 @@ def parse_abdm_multi_ingredient_strengths(
     return out
 
 
+from silver.normalization.snomed_mapping import (
+    canonical_ingredient_slug,
+    normalize_ingredient_name,
+    normalize_medicine_name,
+)
+
 def normalize_substance(row: dict[str, Any]) -> dict[str, Any]:
     sctid = validate_sctid(row["id"])
-    name = norm_text(row.get("name"))
+    name = normalize_ingredient_name(norm_text(row.get("name")))
     if not name:
         raise ValueError("Missing substance name")
     out = {
         "snomed_sctid": sctid,
         "ingredient_name": name,
-        "ingredient_slug": make_slug(name),
+        "ingredient_slug": canonical_ingredient_slug(name) or make_slug(name),
         "cas_number": norm_text(row.get("cas_number")),
         "unii": norm_text(row.get("unii")),
         "description": norm_text(row.get("description")),
@@ -206,7 +212,7 @@ def normalize_clinical_drug(
     route_ids: list[int],
 ) -> tuple[dict[str, Any], list[dict[str, Any]], list[int]]:
     sctid = validate_sctid(row["id"])
-    name = norm_text(row.get("name"))
+    name = normalize_medicine_name(norm_text(row.get("name")))
     if not name:
         raise ValueError("Missing generic canonical_name")
 
@@ -214,9 +220,10 @@ def normalize_clinical_drug(
     seen_subs: set[int] = set()
     dedup_pairs: list[tuple[int, str]] = []
     for sid, sname in zip(substance_ids, substance_names):
-        if sid not in seen_subs and sname:
+        clean_sname = normalize_ingredient_name(sname) or sname
+        if sid not in seen_subs and clean_sname:
             seen_subs.add(sid)
-            dedup_pairs.append((sid, sname))
+            dedup_pairs.append((sid, clean_sname))
 
     strength_list = parse_abdm_multi_ingredient_strengths(name, [sname for _, sname in dedup_pairs])
     ingredients = [
@@ -225,6 +232,7 @@ def normalize_clinical_drug(
             "substance_sctid": sid,
             "ingredient_order": idx,
             "ingredient_name": sname,
+            "ingredient_slug": canonical_ingredient_slug(sname),
             "strength_raw": s_info.get("strength_raw"),
             "strength_value": s_info.get("strength_value"),
             "strength_unit": s_info.get("strength_unit"),
@@ -263,7 +271,7 @@ def normalize_clinical_drug(
 
 def normalize_brand(row: dict[str, Any]) -> dict[str, Any]:
     sctid = validate_sctid(row["id"])
-    name = norm_text(row.get("name"))
+    name = normalize_medicine_name(norm_text(row.get("name")))
     if not name:
         raise ValueError("Missing brand name")
 

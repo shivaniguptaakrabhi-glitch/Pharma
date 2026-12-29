@@ -287,7 +287,10 @@ class MedicineIntelligenceEngine:
                     tenant_ttl_hours=tenant_ttl_hours,
                     iso_expiries=self._collect_expiries(snapshot, safe_data),
                 )
-                if isinstance(safe_data, dict) and (safe_data.get("abdm_hybrid") or {}).get("status") == "ok":
+                abdm_status = (safe_data.get("abdm_hybrid") or {}).get("status") if isinstance(safe_data, dict) else None
+                if abdm_status == "unavailable":
+                    ttl = 0
+                elif abdm_status == "ok":
                     ttl = min(ttl, self.config.abdm_live_cache_ttl_sec)
                 if ttl > 0 and not self.cache.set_cached_json(cache_key, safe_data, ttl_sec=ttl):
                     degraded = True

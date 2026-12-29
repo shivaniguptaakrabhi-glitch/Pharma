@@ -99,6 +99,7 @@ class ParsedSearchQuery:
     dosage_form_hint: str | None
     is_numeric_sctid: bool
     tokens: tuple[str, ...]
+    strengths_mg: tuple[Decimal, ...] = ()
 
 
 def escape_like(value: str) -> str:
@@ -196,17 +197,23 @@ def parse_search_query(raw_query: str | None) -> ParsedSearchQuery:
     strength_val: Decimal | None = None
     strength_unit: str | None = None
     strength_mg: Decimal | None = None
+    all_strengths_mg: list[Decimal] = []
 
     working = clean
-    m_strength = _STRENGTH_TOKEN_RE.search(working)
-    if m_strength:
-        try:
-            strength_val = Decimal(m_strength.group(1))
-            strength_unit = normalize_strength_unit(m_strength.group(2))
-            strength_mg = to_mg(strength_val, strength_unit)
-            working = (working[: m_strength.start()] + " " + working[m_strength.end() :]).strip()
-        except InvalidOperation:
-            pass
+    matches = list(_STRENGTH_TOKEN_RE.finditer(clean))
+    if matches:
+        for idx, m_s in enumerate(matches):
+            try:
+                sv = Decimal(m_s.group(1))
+                su = normalize_strength_unit(m_s.group(2))
+                smg = to_mg(sv, su)
+                if idx == 0:
+                    strength_val, strength_unit, strength_mg = sv, su, smg
+                if smg is not None:
+                    all_strengths_mg.append(smg)
+            except InvalidOperation:
+                pass
+        working = _STRENGTH_TOKEN_RE.sub(" ", working).strip()
 
     dosage_hint: str | None = None
     kept_tokens: list[str] = []
@@ -231,6 +238,7 @@ def parse_search_query(raw_query: str | None) -> ParsedSearchQuery:
         dosage_form_hint=dosage_hint,
         is_numeric_sctid=is_sctid,
         tokens=tuple(kept_tokens),
+        strengths_mg=tuple(all_strengths_mg),
     )
 
 

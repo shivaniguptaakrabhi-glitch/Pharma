@@ -121,28 +121,25 @@ def lookup_snomed_substance(
         if not candidate:
             continue
         try:
-            res = snowstorm_client.search_concepts(candidate, semantic_tag="substance", limit=5)
+            res = snowstorm_client.search_concepts(candidate, limit=5)
         except Exception:
             continue
-        items = [it for it in (res.get("items") or []) if it.get("active", True)]
+        raw_items = res.get("items") if isinstance(res, dict) else getattr(res, "items", None)
+        items = [it for it in (raw_items or []) if it.get("active", True)]
         cand_l = candidate.lower()
-        hits = [
-            it
-            for it in items
-            if str(it.get("conceptId") or "").isdigit()
-            and (abdm_ing_by_sctid is None or int(it["conceptId"]) in abdm_ing_by_sctid)
-            and (
-                len(items) == 1
-                or (it.get("pt") or "").strip().lower() == cand_l
-                or (it.get("fsn") or "").split("(")[0].strip().lower() == cand_l
-            )
-        ]
+        hits = []
+        for it in items:
+            cid = str(it.get("concept_id") or it.get("conceptId") or "")
+            if not cid.isdigit():
+                continue
+            if abdm_ing_by_sctid is not None and int(cid) not in abdm_ing_by_sctid:
+                continue
+            pt = str(it.get("preferred_term") or it.get("pt") or "").strip().lower()
+            fsn_base = str(it.get("fsn") or "").split("(")[0].strip().lower()
+            if len(items) == 1 or pt == cand_l or fsn_base == cand_l:
+                hits.append(int(cid))
         if len(hits) == 1:
-            return int(hits[0]["conceptId"])
-        if len(items) == 1 and str(items[0].get("conceptId") or "").isdigit():
-            sctid = int(items[0]["conceptId"])
-            if abdm_ing_by_sctid is None or sctid in abdm_ing_by_sctid:
-                return sctid
+            return hits[0]
     return None
 
 
@@ -228,6 +225,7 @@ def resolve_snomed_substance_aliases(
         return resolved
 
     try:
+        from pharma_core.cache import RedisCacheManager
         from pharma_core.context import load_core_config
         from pharma_core.snowstorm_client import SnowstormClient
     except ImportError:
@@ -237,20 +235,17 @@ def resolve_snomed_substance_aliases(
     if not cfg.snowstorm_enabled:
         return resolved
 
-    client = SnowstormClient(cfg)
+    client = SnowstormClient(cfg, RedisCacheManager(None))
     alias_rows: list[tuple[str, str, str, int]] = []
-    try:
-        for term in still_missing:
-            sctid = lookup_snomed_substance(
-                term, snowstorm_client=client, abdm_ing_by_sctid=abdm_ing_by_sctid
-            )
-            if sctid is not None:
-                term_l = term.lower()
-                resolved[term_l] = sctid
-                ea_uid = str(uuid.uuid5(_NS, f"ea:snomed_syn:{term_l}:{sctid}"))
-                alias_rows.append((ea_uid, abdm_ing_by_sctid[sctid], term_l, sctid))
-    finally:
-        client.close()
+    for term in still_missing:
+        sctid = lookup_snomed_substance(
+            term, snowstorm_client=client, abdm_ing_by_sctid=abdm_ing_by_sctid
+        )
+        if sctid is not None:
+            term_l = term.lower()
+            resolved[term_l] = sctid
+            ea_uid = str(uuid.uuid5(_NS, f"ea:snomed_syn:{term_l}:{sctid}"))
+            alias_rows.append((ea_uid, abdm_ing_by_sctid[sctid], term_l, sctid))
 
     if alias_rows:
         sql = """

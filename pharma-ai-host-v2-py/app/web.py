@@ -147,14 +147,17 @@ def create_app(
     @api.post("/v1/chat", response_model=ChatResponse)
     async def chat(
         body: ChatRequest,
-        _caller: str = Depends(_require_auth_and_rate_limit),
+        caller: str = Depends(_require_auth_and_rate_limit),
     ) -> ChatResponse:
         try:
             res = await agent.chat(
                 message=body.message,
                 session_id=body.session_id,
                 sources_hint=body.sources,
+                owner_id=caller,
             )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except RuntimeError as exc:
@@ -183,18 +186,18 @@ def create_app(
         )
 
     @api.get("/v1/sessions")
-    async def list_sessions(_caller: str = Depends(_require_auth_and_rate_limit)) -> dict[str, Any]:
+    async def list_sessions(caller: str = Depends(_require_auth_and_rate_limit)) -> dict[str, Any]:
         return {
-            "items": sessions.list_sessions(limit=cfg.session_max_threads),
+            "items": sessions.list_sessions(limit=cfg.session_max_threads, owner_id=caller),
             "max_threads": cfg.session_max_threads,
         }
 
     @api.get("/v1/sessions/{session_id}")
     async def get_session(
         session_id: str,
-        _caller: str = Depends(_require_auth_and_rate_limit),
+        caller: str = Depends(_require_auth_and_rate_limit),
     ) -> dict[str, Any]:
-        history = sessions.get_history(session_id)
+        history = sessions.get_history(session_id, owner_id=caller)
         if not history:
             raise HTTPException(status_code=404, detail="Session not found or expired.")
         return {"session_id": session_id, "messages": history}
@@ -202,9 +205,9 @@ def create_app(
     @api.delete("/v1/sessions/{session_id}")
     async def clear_session(
         session_id: str,
-        _caller: str = Depends(_require_auth_and_rate_limit),
+        caller: str = Depends(_require_auth_and_rate_limit),
     ) -> dict[str, Any]:
-        deleted = sessions.delete(session_id)
+        deleted = sessions.delete(session_id, owner_id=caller)
         return {"session_id": session_id, "cleared": deleted}
 
     return api

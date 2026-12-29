@@ -147,6 +147,7 @@ class _FakeRelRepo:
                 "abdm_generic_sctid": "372665008000000001",
                 "canonical_name": "Paracetamol 650 mg Tablet",
                 "dosage_form": "Tablet",
+                "has_brand": True,
                 "routes": [{"route_name": "Oral", "snomed_sctid": "26643006"}],
             },
             "policy_applied": "same_ingredients",
@@ -328,4 +329,58 @@ def test_check_prescription_flags_allergies_proposed_duplicates_and_stock() -> N
     assert out["duplicate_ingredients"][0]["involves_proposed"] is True
     assert out["ingredient_safety_alerts"][0]["evidence_scope"] == "ingredient_level"
     assert out["formulary_readiness"][0]["availability_status"] == "out_of_stock"
+
+
+def test_text_ddi_uses_word_boundaries_and_marks_candidate_tier() -> None:
+    from pharma_core.clinical_rules import _name_matches_regimen_target
+
+    # Mid-word substring must NOT match
+    assert _name_matches_regimen_target("stat", {"atorvastatin 10 mg tablet"}) is False
+    assert _name_matches_regimen_target("azole", {"omeprazole 20 mg capsule"}) is False
+    # Whole-word token DOES match
+    assert _name_matches_regimen_target("warfarin", {"warfarin 5 mg tablet"}) is True
+
+    class _FakeTextVsFkRepo:
+        def fetch_regimen_clinical_data(self, **_kwargs):
+            return {
+                "resolved_drugs": [
+                    {"presentation_id": "p1", "presentation_name": "Drug A", "clinical_drug_id": "cd1", "canonical_name": "Drug A Tablet"},
+                    {"presentation_id": "p2", "presentation_name": "Warfarin 5mg", "clinical_drug_id": "cd2", "canonical_name": "Warfarin 5 mg Tablet"},
+                ],
+                "drug_ingredients": [],
+                "direct_ingredients": [],
+                "ingredient_interactions": [],
+                "ingredient_safety_advice": [],
+                "food_interactions": [],
+                "drug_interactions": [
+                    {
+                        "clinical_drug_id": "cd1",
+                        "interacting_clinical_drug_id": None,
+                        "interacting_ingredient_id": None,
+                        "interacting_drug_name": "Warfarin",
+                        "severity": "moderate",
+                        "effect": "INR increase",
+                        "advice": "Monitor INR",
+                        "source_code": "tata_1mg",
+                    }
+                ],
+                "safety_advice": [],
+                "hospital_formulary": [],
+            }
+
+    rules = ClinicalRulesEngine(_FakeTextVsFkRepo())  # type: ignore[arg-type]
+    res = rules.check_regimen_safety(
+        tenant_id=TENANT_A,
+        user_subject=USER_A,
+        presentation_ids=["p1", "p2"],
+        clinical_drug_ids=[],
+        ingredient_ids=[],
+        patient_flags=[],
+    )
+    matched = res["matched_regimen_drug_interactions"]
+    assert len(matched) == 1
+    assert matched[0]["match_basis"] == "drug_name_match"
+    assert matched[0]["match_confidence_tier"] == "text_candidate_match"
+    assert matched[0]["is_candidate_match"] is True
+    assert matched[0]["requires_clinical_review"] is True
 

@@ -12,6 +12,7 @@ from pharma_core.trust_freshness import annotate_collection
 
 ALL_RELATIONSHIP_TYPES: tuple[str, ...] = (
     "BRAND_OF",
+    "HAS_INGREDIENT",
     "SAME_CLINICAL_COMPOSITION",
     "STRENGTH_VARIANT_OF",
     "DOSAGE_FORM_VARIANT_OF",
@@ -100,7 +101,7 @@ class RelationshipIntelligenceEngine:
         def _should_add(edge_type: str) -> bool:
             return not want or edge_type in want
 
-        if _should_add("BRAND_OF") and base_cd:
+        if _should_add("BRAND_OF") and base_cd and bool(base_cd.get("has_brand")):
             edges.append(
                 {
                     "type": "BRAND_OF",
@@ -111,9 +112,28 @@ class RelationshipIntelligenceEngine:
                     "dosage_form": base_cd.get("dosage_form"),
                     "routes": base_cd.get("routes") or [],
                     "status": "approved",
+                    "approval_status": "crosswalk_verified",
+                    "evidence": {"rule_version": "2.1.0", "basis": "branded_drug_fk"},
                     "display_warning": None,
                 }
             )
+
+        if _should_add("HAS_INGREDIENT") and base_cd.get("ingredients"):
+            for ing in base_cd.get("ingredients") or []:
+                edges.append(
+                    {
+                        "type": "HAS_INGREDIENT",
+                        "target_entity_type": "ingredient",
+                        "target_id": ing.get("ingredient_id"),
+                        "target_name": ing.get("ingredient_name"),
+                        "snomed_sctid": ing.get("snomed_sctid"),
+                        "strength_mg": ing.get("strength_mg"),
+                        "status": "approved",
+                        "approval_status": "catalog_fact",
+                        "evidence": {"rule_version": "2.1.0", "basis": "clinical_drug_ingredients"},
+                        "display_warning": None,
+                    }
+                )
 
         if _should_add("PACK_VARIANT_OF"):
             for pv in pack_rows:
@@ -128,6 +148,8 @@ class RelationshipIntelligenceEngine:
                         "packaging_type": pv.get("packaging_type"),
                         "in_hospital_formulary": bool(pv.get("in_hospital_formulary")),
                         "status": "approved",
+                        "approval_status": "derived_from_clinical_drug",
+                        "evidence": {"rule_version": "2.1.0", "basis": "shared_branded_and_clinical_drug"},
                         "display_warning": "Packaging or pack quantity difference only.",
                     }
                 )
@@ -146,12 +168,15 @@ class RelationshipIntelligenceEngine:
                         "price_per_unit": eq.get("price_per_unit"),
                         "in_hospital_formulary": bool(eq.get("in_hospital_formulary")),
                         "status": "approved",
+                        "approval_status": "derived_from_clinical_drug",
+                        "evidence": {"rule_version": "2.1.0", "basis": "shared_clinical_drug_id"},
                         "display_warning": "Same active composition, strength, and form; verify clinical suitability.",
                     }
                 )
 
         if _should_add("STRENGTH_VARIANT_OF"):
             for alt in cands.get("alternatives") or []:
+                rc = alt.get("route_compatibility")
                 edges.append(
                     {
                         "type": "STRENGTH_VARIANT_OF",
@@ -160,13 +185,18 @@ class RelationshipIntelligenceEngine:
                         "target_name": alt["presentation_name"],
                         "salt_composition_display": alt.get("salt_composition_display"),
                         "in_hospital_formulary": bool(alt.get("in_hospital_formulary")),
-                        "status": "approved",
-                        "display_warning": "Different strength; not equivalent.",
+                        "route_compatibility": rc,
+                        "route_warning": alt.get("route_warning"),
+                        "status": "derived",
+                        "approval_status": "unverified_route_requires_review" if rc == "unknown_candidate_route" else "derived_unapproved",
+                        "evidence": {"rule_version": "2.1.0", "basis": "same_ingredients_form_and_release"},
+                        "display_warning": alt.get("route_warning") or "Different strength; not equivalent.",
                     }
                 )
 
         if _should_add("DOSAGE_FORM_VARIANT_OF"):
             for fv in cands.get("form_variants") or []:
+                rc = fv.get("route_compatibility")
                 edges.append(
                     {
                         "type": "DOSAGE_FORM_VARIANT_OF",
@@ -176,8 +206,12 @@ class RelationshipIntelligenceEngine:
                         "dosage_form": fv.get("dosage_form"),
                         "release_characteristic": fv.get("release_characteristic"),
                         "in_hospital_formulary": bool(fv.get("in_hospital_formulary")),
-                        "status": "approved",
-                        "display_warning": "Different dosage form or release profile.",
+                        "route_compatibility": rc,
+                        "route_warning": fv.get("route_warning"),
+                        "status": "derived",
+                        "approval_status": "unverified_route_requires_review" if rc == "unknown_candidate_route" else "derived_unapproved",
+                        "evidence": {"rule_version": "2.1.0", "basis": "same_ingredients_different_form_or_release"},
+                        "display_warning": fv.get("route_warning") or "Different dosage form or release profile.",
                     }
                 )
 
@@ -192,6 +226,8 @@ class RelationshipIntelligenceEngine:
                         "salt_composition_display": sib.get("salt_composition_display"),
                         "in_hospital_formulary": bool(sib.get("in_hospital_formulary")),
                         "status": "informational",
+                        "approval_status": "informational_only",
+                        "evidence": {"rule_version": "2.1.0", "basis": "shared_brand_family_id"},
                         "display_warning": "Same brand family only; may differ in strength or active ingredients.",
                     }
                 )

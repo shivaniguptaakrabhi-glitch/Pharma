@@ -76,7 +76,8 @@ class SearchQueriesMixin:
             filters.append("am.prescription_required = %s")
             params.append(prescription_required)
 
-        if parsed.strength_mg is not None:
+        req_strengths = list(parsed.strengths_mg) if parsed.strengths_mg else ([parsed.strength_mg] if parsed.strength_mg is not None else [])
+        for s_mg in req_strengths:
             filters.append(
                 f"""EXISTS (
                     SELECT 1 FROM {self.g}.clinical_drug_ingredients cdi_s
@@ -85,7 +86,16 @@ class SearchQueriesMixin:
                       AND ABS(cdi_s.strength_mg - %s) <= GREATEST(0.01, %s * 0.01)
                 )"""
             )
-            params.extend([parsed.strength_mg, parsed.strength_mg])
+            params.extend([s_mg, s_mg])
+        if len(req_strengths) >= 2:
+            filters.append(
+                f"""EXISTS (
+                    SELECT 1 FROM {self.g}.clinical_drugs cd_cnt
+                    WHERE cd_cnt.clinical_drug_id = am.clinical_drug_id
+                      AND cd_cnt.ingredient_count >= %s
+                )"""
+            )
+            params.append(len(req_strengths))
 
         if parsed.clean_text:
             clean_pat = f"%{escape_like(parsed.clean_text)}%"
@@ -294,12 +304,12 @@ class SearchQueriesMixin:
                 f"SELECT p.presentation_id FROM {self.g}.presentations p JOIN {self.g}.clinical_drugs cd ON cd.clinical_drug_id = p.clinical_drug_id WHERE LOWER(cd.canonical_name) = %s",
                 f"SELECT p.presentation_id FROM {self.g}.presentations p JOIN {self.g}.branded_drugs bd ON bd.branded_drug_id = p.branded_drug_id WHERE LOWER(bd.brand_drug_name) = %s",
                 f"SELECT hf.presentation_id FROM {self.g}.hospital_formulary hf WHERE hf.presentation_id IS NOT NULL AND (LOWER(hf.local_drug_code) = %s OR hf.local_name ILIKE %s ESCAPE '\\')",
-                f"(SELECT p.presentation_id FROM {self.g}.presentations p WHERE p.presentation_name ILIKE %s ESCAPE '\\' OR p.presentation_name %% %s LIMIT 300)",
-                f"(SELECT p.presentation_id FROM {self.g}.presentations p JOIN {self.g}.clinical_drugs cd ON cd.clinical_drug_id = p.clinical_drug_id WHERE cd.canonical_name ILIKE %s ESCAPE '\\' OR cd.canonical_name %% %s LIMIT 300)",
-                f"(SELECT p.presentation_id FROM {self.g}.presentations p JOIN {self.g}.branded_drugs bd ON bd.branded_drug_id = p.branded_drug_id WHERE bd.brand_drug_name ILIKE %s ESCAPE '\\' OR bd.brand_drug_name %% %s LIMIT 300)",
-                f"(WITH matched_ea AS (SELECT presentation_id, clinical_drug_id, branded_drug_id, ingredient_id FROM {self.g}.entity_aliases WHERE alias_text ILIKE %s ESCAPE '\\' OR alias_text %% %s LIMIT 150) SELECT presentation_id FROM (SELECT presentation_id FROM matched_ea WHERE presentation_id IS NOT NULL UNION ALL SELECT p.presentation_id FROM matched_ea m JOIN {self.g}.presentations p ON p.clinical_drug_id = m.clinical_drug_id UNION ALL SELECT p.presentation_id FROM matched_ea m JOIN {self.g}.presentations p ON p.branded_drug_id = m.branded_drug_id UNION ALL SELECT p.presentation_id FROM matched_ea m JOIN {self.g}.clinical_drug_ingredients cdi ON cdi.ingredient_id = m.ingredient_id JOIN {self.g}.presentations p ON p.clinical_drug_id = cdi.clinical_drug_id) ea_sub LIMIT 150)",
-                f"(WITH matched_ha AS (SELECT presentation_id, formulary_id, clinical_drug_id, branded_drug_id, ingredient_id FROM {self.g}.hospital_aliases WHERE alias_text ILIKE %s ESCAPE '\\' OR alias_text %% %s LIMIT 150) SELECT presentation_id FROM (SELECT presentation_id FROM matched_ha WHERE presentation_id IS NOT NULL UNION ALL SELECT hf.presentation_id FROM matched_ha m JOIN {self.g}.hospital_formulary hf ON hf.formulary_id = m.formulary_id WHERE hf.presentation_id IS NOT NULL UNION ALL SELECT p.presentation_id FROM matched_ha m JOIN {self.g}.presentations p ON p.clinical_drug_id = m.clinical_drug_id UNION ALL SELECT p.presentation_id FROM matched_ha m JOIN {self.g}.presentations p ON p.branded_drug_id = m.branded_drug_id UNION ALL SELECT p.presentation_id FROM matched_ha m JOIN {self.g}.clinical_drug_ingredients cdi ON cdi.ingredient_id = m.ingredient_id JOIN {self.g}.presentations p ON p.clinical_drug_id = cdi.clinical_drug_id) ha_sub LIMIT 150)",
-                f"(SELECT so.presentation_id FROM {self.g}.source_offers so WHERE so.source_title ILIKE %s ESCAPE '\\' OR COALESCE(so.raw_salt_text, '') ILIKE %s ESCAPE '\\' LIMIT 150)",
+                f"(SELECT p.presentation_id FROM {self.g}.presentations p WHERE p.presentation_name ILIKE %s ESCAPE '\\' OR p.presentation_name %% %s ORDER BY similarity(LOWER(p.presentation_name), LOWER(%s)) DESC, p.presentation_name ASC LIMIT 300)",
+                f"(SELECT p.presentation_id FROM {self.g}.presentations p JOIN {self.g}.clinical_drugs cd ON cd.clinical_drug_id = p.clinical_drug_id WHERE cd.canonical_name ILIKE %s ESCAPE '\\' OR cd.canonical_name %% %s ORDER BY similarity(LOWER(cd.canonical_name), LOWER(%s)) DESC, p.presentation_name ASC LIMIT 300)",
+                f"(SELECT p.presentation_id FROM {self.g}.presentations p JOIN {self.g}.branded_drugs bd ON bd.branded_drug_id = p.branded_drug_id WHERE bd.brand_drug_name ILIKE %s ESCAPE '\\' OR bd.brand_drug_name %% %s ORDER BY similarity(LOWER(bd.brand_drug_name), LOWER(%s)) DESC, p.presentation_name ASC LIMIT 300)",
+                f"(WITH matched_ea AS (SELECT presentation_id, clinical_drug_id, branded_drug_id, ingredient_id FROM {self.g}.entity_aliases WHERE alias_text ILIKE %s ESCAPE '\\' OR alias_text %% %s ORDER BY alias_text ASC LIMIT 150) SELECT presentation_id FROM (SELECT presentation_id FROM matched_ea WHERE presentation_id IS NOT NULL UNION ALL SELECT p.presentation_id FROM matched_ea m JOIN {self.g}.presentations p ON p.clinical_drug_id = m.clinical_drug_id UNION ALL SELECT p.presentation_id FROM matched_ea m JOIN {self.g}.presentations p ON p.branded_drug_id = m.branded_drug_id UNION ALL SELECT p.presentation_id FROM matched_ea m JOIN {self.g}.clinical_drug_ingredients cdi ON cdi.ingredient_id = m.ingredient_id JOIN {self.g}.presentations p ON p.clinical_drug_id = cdi.clinical_drug_id) ea_sub ORDER BY presentation_id ASC LIMIT 150)",
+                f"(WITH matched_ha AS (SELECT presentation_id, formulary_id, clinical_drug_id, branded_drug_id, ingredient_id FROM {self.g}.hospital_aliases WHERE alias_text ILIKE %s ESCAPE '\\' OR alias_text %% %s ORDER BY alias_text ASC LIMIT 150) SELECT presentation_id FROM (SELECT presentation_id FROM matched_ha WHERE presentation_id IS NOT NULL UNION ALL SELECT hf.presentation_id FROM matched_ha m JOIN {self.g}.hospital_formulary hf ON hf.formulary_id = m.formulary_id WHERE hf.presentation_id IS NOT NULL UNION ALL SELECT p.presentation_id FROM matched_ha m JOIN {self.g}.presentations p ON p.clinical_drug_id = m.clinical_drug_id UNION ALL SELECT p.presentation_id FROM matched_ha m JOIN {self.g}.presentations p ON p.branded_drug_id = m.branded_drug_id UNION ALL SELECT p.presentation_id FROM matched_ha m JOIN {self.g}.clinical_drug_ingredients cdi ON cdi.ingredient_id = m.ingredient_id JOIN {self.g}.presentations p ON p.clinical_drug_id = cdi.clinical_drug_id) ha_sub ORDER BY presentation_id ASC LIMIT 150)",
+                f"(SELECT so.presentation_id FROM {self.g}.source_offers so WHERE so.source_title ILIKE %s ESCAPE '\\' OR COALESCE(so.raw_salt_text, '') ILIKE %s ESCAPE '\\' ORDER BY so.source_title ASC, so.presentation_id ASC LIMIT 150)",
             ]
             cand_params.extend([
                 parsed.clean_text,
@@ -307,9 +317,9 @@ class SearchQueriesMixin:
                 clean_lower,
                 clean_lower,
                 clean_lower, clean_pat,
-                tok_pat, longest_tok,
-                tok_pat, longest_tok,
-                tok_pat, longest_tok,
+                tok_pat, longest_tok, longest_tok,
+                tok_pat, longest_tok, longest_tok,
+                tok_pat, longest_tok, longest_tok,
                 tok_pat, longest_tok,
                 tok_pat, longest_tok,
                 tok_pat, tok_pat,
@@ -324,7 +334,7 @@ class SearchQueriesMixin:
                     f"SELECT p.presentation_id FROM {self.g}.presentations p JOIN {self.g}.branded_drugs bd ON bd.branded_drug_id = p.branded_drug_id WHERE bd.abdm_brand_sctid = %s::bigint",
                 )
                 cand_params = [parsed.clean_text, parsed.clean_text, parsed.clean_text] + cand_params[1:]
-            cand_cte_sql = f"WITH candidate_pres AS MATERIALIZED (SELECT DISTINCT presentation_id FROM ({' UNION ALL '.join(cand_branches)}) sub LIMIT 500) "
+            cand_cte_sql = f"WITH candidate_pres AS MATERIALIZED (SELECT DISTINCT presentation_id FROM ({' UNION ALL '.join(cand_branches)}) sub ORDER BY presentation_id ASC LIMIT 500) "
             cand_join_sql = "JOIN candidate_pres cp ON cp.presentation_id = am.presentation_id"
         elif not dosage_form and not availability_status and prescription_required is None and not sources:
             cursor_cand_sql = "WHERE (p.presentation_name, p.presentation_id::text) > (%s, %s)" if decoded_cursor else ""

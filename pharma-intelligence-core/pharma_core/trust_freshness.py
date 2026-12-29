@@ -37,11 +37,9 @@ def annotate_trust_metadata(item: dict[str, Any]) -> dict[str, Any]:
         sources_agreeing.append("hospital_formulary")
 
     if cw_conf is not None:
-        confidence = float(cw_conf)
-    elif item.get("match_score") is not None:
-        confidence = float(item["match_score"])
+        confidence: float | None = round(min(1.0, max(0.0, float(cw_conf))), 4)
     else:
-        confidence = 1.0 if len(sources_agreeing) >= 2 else 0.9
+        confidence = None
 
     terminology_warning = None
     if snomed_active is False:
@@ -67,17 +65,17 @@ def annotate_trust_metadata(item: dict[str, Any]) -> dict[str, Any]:
     enriched = dict(item)
     enriched["source_ids"] = source_ids
     enriched["trust_summary"] = {
-        "confidence_score": round(min(1.0, max(0.0, confidence)), 4),
-        "verification_status": cw_status or ("corroborated" if len(sources_agreeing) >= 2 else "single_source"),
+        "confidence_score": confidence,
+        "verification_status": cw_status or "unverified",
         "match_method": cw_method or item.get("match_reason") or "direct_record",
         "sources_agreeing": sources_agreeing,
-        "snomed_active": True if snomed_active is None else bool(snomed_active),
+        "snomed_active": None if snomed_active is None else bool(snomed_active),
         "terminology_warning": terminology_warning,
         "terminology_release": {
             "edition": item.get("snomed_edition"),
             "release_version": item.get("snomed_release_version"),
             "effective_time": item.get("snomed_effective_time"),
-            "is_active": True if snomed_active is None else bool(snomed_active),
+            "is_active": None if snomed_active is None else bool(snomed_active),
         },
         "freshness_status": freshness_status,
         "offer_verification_status": item.get("verification_status") if has_offer else None,

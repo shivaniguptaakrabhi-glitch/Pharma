@@ -315,7 +315,13 @@ class GoldV2Repository(
             break
         return current, (target_id if current != target_id else None)
 
-    def _build_source_scope_clause(self, sources: Sequence[str] | None, alias: str = "am") -> tuple[str, list[Any]]:
+    def _build_source_scope_clause(
+        self,
+        sources: Sequence[str] | None,
+        alias: str = "am",
+        *,
+        show_unverified_crosswalks: bool = False,
+    ) -> tuple[str, list[Any]]:
         """Filter across selective database scopes ('abdm', 'tata_1mg', 'hospital', or combinations)."""
         cleaned = _normalize_sources(sources)
         if not cleaned:
@@ -353,7 +359,8 @@ class GoldV2Repository(
                         FROM {self.g}.canonical_crosswalk cc_src
                         JOIN {self.g}.sources s_cw ON s_cw.source_id = cc_src.source_id
                         WHERE cc_src.mapping_validity_status = 'current'
-                          AND cc_src.verification_status <> 'rejected'
+                          AND cc_src.verification_status IN ('auto_approved', 'verified', 'needs_review', 'pending_review')
+                          AND ({'TRUE' if show_unverified_crosswalks else "cc_src.verification_status IN ('auto_approved', 'verified')"})
                           AND LOWER(s_cw.source_code) = ANY(%s::text[])
                           AND (
                               cc_src.presentation_id = {alias}.presentation_id

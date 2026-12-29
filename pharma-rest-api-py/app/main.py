@@ -50,7 +50,9 @@ def create_app(
     @asynccontextmanager
     async def lifespan(fastapi_app: FastAPI):
         if not cfg.auth_required:
-            logger.warning("AUTH_REQUIRED=false: unauthenticated callers allowed when auth headers are absent.")
+            logger.warning(
+                "AUTH_REQUIRED=false: unauthenticated reader requests allowed when X-Tenant-ID is provided and auth headers are absent."
+            )
         if cfg.jwt_secret and len(cfg.jwt_secret) < 32:
             logger.warning("JWT_SECRET is shorter than 32 characters; use a strong 256-bit secret in production.")
 
