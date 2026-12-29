@@ -77,3 +77,6 @@ audit_*.txt
 # ABDM data files (large, and covered by the dataset's licence)
 CommonDrugCodesForIndia_FlatFilePackage/*Master.txt
 *.zip
+
+# Excluded ABDM flat-file package
+CommonDrugCodesForIndia_FlatFilePackage/
