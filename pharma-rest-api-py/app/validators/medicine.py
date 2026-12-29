@@ -23,7 +23,7 @@ class SearchMedicinesInput(BaseValidatorModel):
     prescription_required: bool | None = None
     sources: list[str] = Field(default_factory=list)
     include_abdm_live: bool | None = None
-    limit: int = Field(default=25, ge=1, le=100)
+    limit: int = Field(default=10, ge=1, le=100)
     offset: int = Field(default=0, ge=0)
     cursor: str | None = None
 

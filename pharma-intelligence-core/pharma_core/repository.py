@@ -369,7 +369,7 @@ class GoldV2Repository(CatalogQueriesMixin):
         sources: Sequence[str] | None = None,
         fuzzy_threshold: float = 0.22,
         show_unverified_crosswalks: bool = False,
-        limit: int = 25,
+        limit: int = 10,
         offset: int = 0,
         decoded_cursor: tuple[str, str] | None = None,
     ) -> dict[str, Any]:
