@@ -113,7 +113,7 @@ def load_config(env: Mapping[str, str] | None = None) -> HostConfig:
     src = env if env is not None else os.environ
 
     api_key = (src.get("GEMINI_API_KEY") or src.get("GOOGLE_API_KEY") or "").strip()
-    model = (src.get("GEMINI_MODEL") or "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+    model = (src.get("GEMINI_MODEL") or "gemini-2.5-pro").strip() or "gemini-2.5-pro"
 
     transport_raw = (src.get("MCP_TRANSPORT") or "stdio").strip().lower()
     if transport_raw == "streamable-http":
