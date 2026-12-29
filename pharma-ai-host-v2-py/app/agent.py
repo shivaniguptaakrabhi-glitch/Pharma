@@ -114,8 +114,8 @@ def _enforce_grounding_and_provenance(
 ) -> str:
     """Guarantee clean plain text, no leaked UUIDs, and deterministically verified Source Information."""
     cleaned = _clean_plain_text(reply)
-    # Strip any LLM-authored Source Information block so fabricated IDs (e.g. from model memory) can never appear
-    cleaned = re.sub(r"\n*Source Information:?\s*\n(?:\s*-\s*.*\n?)*", "", cleaned, flags=re.I).strip()
+    # Strip any LLM-authored Source Information / Source Provenance block so only Python-verified IDs appear
+    cleaned = re.sub(r"\n*Source (?:Information|Provenance):?\s*\n(?:\s*-\s*.*\n?)*", "", cleaned, flags=re.I).strip()
     if not traces:
         return cleaned
 
