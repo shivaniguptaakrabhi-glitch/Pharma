@@ -49,7 +49,7 @@ print(f"  images downloaded in {images_dir}: {n_local:,}")
 # ---------------------------------------------------------------- 2. R2
 section("2. Uploaded to R2")
 try:
-    from bronze.r2_upload import default_bucket, get_s3_client
+    from bronze.tata_1mg.r2_upload import default_bucket, get_s3_client
 
     bucket, s3 = default_bucket(), get_s3_client()
 

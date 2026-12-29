@@ -17,8 +17,8 @@ from urllib.parse import quote
 from dotenv import load_dotenv
 from pydantic import AnyUrl, BaseModel, ConfigDict, HttpUrl, ValidationError, field_validator, model_validator
 
-from bronze.extractor import prune_empty
-from bronze.r2_upload import get_s3_client, list_existing_keys, upload_file_to_s3
+from bronze.tata_1mg.extractor import prune_empty
+from bronze.tata_1mg.r2_upload import get_s3_client, list_existing_keys, upload_file_to_s3
 
 load_dotenv()
 logger = logging.getLogger(__name__)

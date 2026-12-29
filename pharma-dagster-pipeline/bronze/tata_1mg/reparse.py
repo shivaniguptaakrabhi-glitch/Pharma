@@ -12,9 +12,9 @@ from typing import Any
 from bs4 import BeautifulSoup
 from dotenv import load_dotenv
 
-from bronze.crawler import CombinedWriter
-from bronze.extractor import extract_1mg_record
-from bronze.r2_upload import get_s3_client
+from bronze.tata_1mg.crawler import CombinedWriter
+from bronze.tata_1mg.extractor import extract_1mg_record
+from bronze.tata_1mg.r2_upload import get_s3_client
 
 load_dotenv()
 logger = logging.getLogger(__name__)

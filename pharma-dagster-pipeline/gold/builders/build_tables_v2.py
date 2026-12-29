@@ -23,7 +23,7 @@ from dotenv import load_dotenv
 import psycopg
 from psycopg import sql
 
-from gold.migrate import apply_migrations
+from gold.ops.migrate import apply_migrations
 
 load_dotenv()
 logger = logging.getLogger(__name__)
@@ -941,7 +941,12 @@ def _load_onemg(target_conn: psycopg.Connection, onemg_dsn: str, abdm_maps: dict
                 is_primary, image_order, source_id, batch_id
             )
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-            ON CONFLICT (presentation_id, source_id, image_url) DO NOTHING
+            ON CONFLICT (presentation_id, source_id, image_url) DO UPDATE SET
+                image_s3_key = COALESCE(EXCLUDED.image_s3_key, gold.presentation_images.image_s3_key),
+                image_storage_url = COALESCE(EXCLUDED.image_storage_url, gold.presentation_images.image_storage_url),
+                local_image_path = COALESCE(EXCLUDED.local_image_path, gold.presentation_images.local_image_path),
+                is_primary = EXCLUDED.is_primary,
+                image_order = EXCLUDED.image_order
             """,
             img_rows,
             "onemg.presentation_images",

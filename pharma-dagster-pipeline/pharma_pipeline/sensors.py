@@ -32,7 +32,7 @@ from dagster import (
     sensor,
 )
 
-from bronze.cycle import cycle_path, load_cycle, parse_iso
+from bronze.tata_1mg.cycle import cycle_path, load_cycle, parse_iso
 from pharma_pipeline.assets.bronze import _restore_file_from_r2, bronze_r2_partitions
 from pharma_pipeline.assets.gold import gold_child_tables, gold_medicines, gold_v2_catalog
 from pharma_pipeline.constants import (

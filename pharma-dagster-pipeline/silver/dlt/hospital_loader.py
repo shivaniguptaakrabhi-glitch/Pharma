@@ -13,11 +13,11 @@ from uuid import UUID
 import dlt
 from dotenv import load_dotenv
 
-from bronze.hospital_ingest import iter_hospital_raw_records
-from silver.hospital_normalize import normalize_hospital_record
-from silver.pg_ops import _SilverDb, configure_dlt_postgres_env
-from silver.recovery import _abort_pending_packages
-from silver.schema_hints import DEFAULT_MAX_ERROR_RATE, SilverQualityGateError
+from bronze.hospital.hospital_ingest import iter_hospital_raw_records
+from silver.normalization.hospital_normalize import normalize_hospital_record
+from silver.dlt.pg_ops import _SilverDb, configure_dlt_postgres_env
+from silver.dlt.recovery import _abort_pending_packages
+from silver.dlt.schema_hints import DEFAULT_MAX_ERROR_RATE, SilverQualityGateError
 
 load_dotenv()
 logger = logging.getLogger(__name__)

@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
-from silver.abdm_normalize import (
+from silver.normalization.abdm_normalize import (
     extract_release_characteristic,
     make_slug,
     norm_text,

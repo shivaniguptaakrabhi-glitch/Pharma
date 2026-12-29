@@ -11,11 +11,11 @@ from dagster import (
     asset,
 )
 
-from bronze.abdm_r2upload import DEFAULT_ABDM_DIR, upload_abdm_raw_to_r2
+from bronze.abdm.abdm_r2upload import DEFAULT_ABDM_DIR, upload_abdm_raw_to_r2
 from pharma_pipeline.constants import POSTGRES_POOL
 from pharma_pipeline.resources import PostgresResource, R2Resource
-from silver.abdm_dlt import run_abdm_silver
-from silver.schema_hints import DEFAULT_MAX_ERROR_RATE, SilverQualityGateError
+from silver.dlt.abdm_dlt import run_abdm_silver
+from silver.dlt.schema_hints import DEFAULT_MAX_ERROR_RATE, SilverQualityGateError
 
 __all__ = [
     "AbdmIngestConfig",

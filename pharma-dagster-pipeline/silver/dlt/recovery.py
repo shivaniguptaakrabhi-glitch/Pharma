@@ -284,7 +284,7 @@ def recover_pending_source(
 ) -> list[dict[str, Any]]:
     """Deliberately recover and reprocess pending or deferred sources from their originating partition."""
     if run_loader_fn is None:
-        from silver.dlt_loader import run_dlt_silver
+        from silver.dlt.dlt_loader import run_dlt_silver
 
         run_loader_fn = run_dlt_silver
 

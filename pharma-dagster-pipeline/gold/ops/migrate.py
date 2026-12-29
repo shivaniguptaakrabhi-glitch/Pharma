@@ -17,7 +17,7 @@ from psycopg import sql
 load_dotenv()
 logger = logging.getLogger(__name__)
 
-MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
+MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "migrations"
 V2_MIGRATIONS_DIR = MIGRATIONS_DIR / "v2"
 
 

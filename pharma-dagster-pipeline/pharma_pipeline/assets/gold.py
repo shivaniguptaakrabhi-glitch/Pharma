@@ -18,14 +18,14 @@ from dagster import (
     asset_check,
 )
 
-from gold.build_tables import (
+from gold.builders.build_tables import (
     check_gold_child_integrity,
     check_gold_integrity,
     ensure_api_readonly_role,
     sync_gold_child_tables,
     sync_gold_medicines,
 )
-from gold.build_tables_v2 import compute_gold_v2_quality_metrics, sync_gold_v2_from_silver
+from gold.builders.build_tables_v2 import compute_gold_v2_quality_metrics, sync_gold_v2_from_silver
 from pharma_pipeline.assets.abdm import silver_abdm_tables
 from pharma_pipeline.assets.hospital import silver_hospital_tables
 from pharma_pipeline.assets.silver import silver_postgres_medicines

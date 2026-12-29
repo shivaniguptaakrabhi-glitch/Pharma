@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from unittest.mock import MagicMock
 
-from gold.build_tables_v2 import (
+from gold.builders.build_tables_v2 import (
     _base_substance,
     _extract_abdm_strengths,
     _form_family,

@@ -9,8 +9,8 @@ import unicodedata
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from bronze.extractor import parse_pack
-from silver.normalize import compute_strength_mg, normalize_strength_unit
+from bronze.tata_1mg.extractor import parse_pack
+from silver.normalization.normalize import compute_strength_mg, normalize_strength_unit
 
 _WS_RE = re.compile(r"\s+")
 _SLUG_RE = re.compile(r"[^a-z0-9]+")

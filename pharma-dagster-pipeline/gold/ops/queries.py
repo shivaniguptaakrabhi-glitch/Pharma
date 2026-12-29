@@ -11,7 +11,7 @@ import psycopg
 from psycopg import sql
 from psycopg.rows import dict_row
 
-from silver.normalize import compute_strength_mg, normalize_strength_unit
+from silver.normalization.normalize import compute_strength_mg, normalize_strength_unit
 
 
 def encode_cursor(medicine_name: str, medicine_id: str) -> str:

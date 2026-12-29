@@ -13,13 +13,13 @@ from typing import Any, Callable, Iterator
 import dlt
 from pydantic import ValidationError
 
-from silver.normalize import (
+from silver.normalization.normalize import (
     build_image_storage_url,
     compute_content_hash,
     normalize_record,
 )
-from silver.pg_ops import fetch_chunk_hashes, fetch_chunk_image_state
-from silver.schema_hints import (
+from silver.dlt.pg_ops import fetch_chunk_hashes, fetch_chunk_image_state
+from silver.dlt.schema_hints import (
     DEFAULT_MAX_ERROR_RATE,
     EXPLICIT_COLUMNS,
     NESTED_HINTS,

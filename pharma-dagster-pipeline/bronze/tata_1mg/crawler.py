@@ -17,8 +17,8 @@ import logging
 import httpx
 import ssl
 
-from bronze.extractor import extract_1mg_record
-from bronze.mapper import load_urls_from_txt, map_required_urls
+from bronze.tata_1mg.extractor import extract_1mg_record
+from bronze.tata_1mg.mapper import load_urls_from_txt, map_required_urls
 
 logging.getLogger("httpx").setLevel(logging.CRITICAL)
 logging.getLogger("httpcore").setLevel(logging.CRITICAL)
@@ -102,7 +102,7 @@ def seed_state_from_output_file(db_path: Path, output_path: Path, *, fmt: str = 
     """Populate SQLite 'ok' checkpoints from existing JSON/JSONL records' source_url values."""
     if not output_path.exists() or output_path.stat().st_size <= 2:
         return 0
-    from silver.normalize import iter_local_records
+    from silver.normalization.normalize import iter_local_records
 
     try:
         urls = [

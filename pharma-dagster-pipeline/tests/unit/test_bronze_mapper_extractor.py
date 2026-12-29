@@ -5,8 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from bronze.crawler import filter_pending_urls, init_state_db
-from bronze.extractor import (
+from bronze.tata_1mg.crawler import filter_pending_urls, init_state_db
+from bronze.tata_1mg.extractor import (
     clean_list_items,
     clean_text,
     extract_1mg_record,
@@ -15,7 +15,7 @@ from bronze.extractor import (
     parse_storage_flags,
     prune_empty,
 )
-from bronze.mapper import filter_mapped_urls, is_required_url
+from bronze.tata_1mg.mapper import filter_mapped_urls, is_required_url
 
 
 def test_mapper_is_required_url_and_filter():

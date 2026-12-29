@@ -11,7 +11,7 @@ import psycopg
 from dotenv import load_dotenv
 from psycopg import sql
 
-from gold.migrate import apply_migrations
+from gold.ops.migrate import apply_migrations
 
 load_dotenv()
 logger = logging.getLogger(__name__)

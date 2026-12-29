@@ -26,11 +26,11 @@ from dagster import (
     asset,
 )
 from pharma_pipeline.constants import POSTGRES_POOL
-from bronze.cycle import seed_state_from_urls
-from bronze.r2_upload import read_records
+from bronze.tata_1mg.cycle import seed_state_from_urls
+from bronze.tata_1mg.r2_upload import read_records
 
-from bronze.crawler import run_mapped_crawl, run_urls
-from bronze.cycle import (
+from bronze.tata_1mg.crawler import run_mapped_crawl, run_urls
+from bronze.tata_1mg.cycle import (
     add_pending_file,
     count_new_urls,
     ensure_cycle,
@@ -44,7 +44,7 @@ from bronze.cycle import (
     start_cycle,
     done_urls,
 )
-from bronze.mapper import (
+from bronze.tata_1mg.mapper import (
     DEFAULT_CONCURRENCY,
     DEFAULT_MAX_URLS,
     DEFAULT_SOURCE,
@@ -52,7 +52,7 @@ from bronze.mapper import (
     TARGET_DOMAIN,
     map_required_urls,
 )
-from bronze.r2_upload import (
+from bronze.tata_1mg.r2_upload import (
     R2PipelineError,
     backfill_images,
     load_medicines_to_postgres,

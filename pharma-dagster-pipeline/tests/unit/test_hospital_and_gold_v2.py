@@ -8,10 +8,10 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from bronze.hospital_ingest import iter_hospital_raw_records, upload_hospital_raw_to_r2
-from gold.build_tables_v2 import _base_substance, _extract_abdm_strengths, _form_family, _release_tag
-from gold.migrate import list_migration_files
-from silver.hospital_normalize import normalize_hospital_record
+from bronze.hospital.hospital_ingest import iter_hospital_raw_records, upload_hospital_raw_to_r2
+from gold.builders.build_tables_v2 import _base_substance, _extract_abdm_strengths, _form_family, _release_tag
+from gold.ops.migrate import list_migration_files
+from silver.normalization.hospital_normalize import normalize_hospital_record
 
 
 def test_hospital_bronze_csv_and_r2_upload(tmp_path: Path) -> None:
@@ -107,7 +107,7 @@ def test_gold_v2_migrations_and_matching_helpers() -> None:
 
 
 def test_hospital_loader_uses_dlt_pipeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import silver.hospital_loader as hl
+    import silver.dlt.hospital_loader as hl
 
     csv_file = tmp_path / "hosp_a.csv"
     csv_file.write_text(
@@ -148,7 +148,7 @@ def test_hospital_loader_uses_dlt_pipeline(tmp_path: Path, monkeypatch: pytest.M
 
 
 def test_abdm_dlt_builds_10_dlt_resources() -> None:
-    from silver.abdm_dlt import _make_abdm_resources
+    from silver.dlt.abdm_dlt import _make_abdm_resources
 
     resources = _make_abdm_resources(
         dose_forms=[{"sctid": 1, "name": "Tablet", "raw_hash": "a", "row_hash": "b"}],
@@ -179,8 +179,8 @@ def test_abdm_dlt_builds_10_dlt_resources() -> None:
 
 
 def test_abdm_and_hospital_r2_download_helpers(tmp_path: Path) -> None:
-    from bronze.abdm_r2upload import download_abdm_raw_from_r2
-    from bronze.hospital_ingest import download_hospital_raw_from_r2
+    from bronze.abdm.abdm_r2upload import download_abdm_raw_from_r2
+    from bronze.hospital.hospital_ingest import download_hospital_raw_from_r2
 
     s3 = MagicMock()
     paginator = MagicMock()
@@ -204,7 +204,7 @@ def test_abdm_and_hospital_r2_download_helpers(tmp_path: Path) -> None:
 
 
 def test_abdm_silver_reads_tsv_directly_into_dlt_without_postgres_bronze(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import silver.abdm_dlt as ad
+    import silver.dlt.abdm_dlt as ad
 
     abdm_dir = tmp_path / "abdm_raw"
     abdm_dir.mkdir()

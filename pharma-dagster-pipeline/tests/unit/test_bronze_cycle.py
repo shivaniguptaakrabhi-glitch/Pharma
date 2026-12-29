@@ -7,7 +7,7 @@ import sqlite3
 import time
 from pathlib import Path
 
-from bronze.cycle import (
+from bronze.tata_1mg.cycle import (
     add_pending_file,
     count_new_urls,
     done_urls,

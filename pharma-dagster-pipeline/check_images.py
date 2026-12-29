@@ -15,7 +15,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-from bronze.r2_upload import default_bucket, get_s3_client, list_existing_keys  # noqa: E402
+from bronze.tata_1mg.r2_upload import default_bucket, get_s3_client, list_existing_keys  # noqa: E402
 
 SAMPLE_RECORDS = 3000
 

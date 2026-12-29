@@ -12,7 +12,7 @@ from pathlib import Path
 import psycopg
 from dotenv import load_dotenv
 
-from bronze.r2_upload import R2PipelineError, default_bucket, get_s3_client, upload_file_to_s3
+from bronze.tata_1mg.r2_upload import R2PipelineError, default_bucket, get_s3_client, upload_file_to_s3
 
 load_dotenv()
 logger = logging.getLogger(__name__)

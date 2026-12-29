@@ -35,13 +35,13 @@ from pharma_pipeline.constants import (
     SILVER_CHECK_NAME,
 )
 from pharma_pipeline.resources import PostgresResource, R2Resource
-from silver.dlt_loader import (
+from silver.dlt.dlt_loader import (
     DEFAULT_MAX_ERROR_RATE,
     SilverLoadError,
     SilverLockError,
     run_dlt_silver,
 )
-from silver.normalize import JSONStreamError
+from silver.normalization.normalize import JSONStreamError
 
 __all__ = ["SHARDS_PARTITIONS", "SilverRunConfig", "silver_postgres_medicines"]
 

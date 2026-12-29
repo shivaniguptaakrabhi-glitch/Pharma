@@ -14,14 +14,14 @@ from typing import Any, Iterator
 import dlt
 from dotenv import load_dotenv
 
-from bronze.abdm_r2upload import (
+from bronze.abdm.abdm_r2upload import (
     DEFAULT_ABDM_DIR,
     _iter_tsv_rows,
     _none_if_empty,
     _parse_date,
     download_abdm_raw_from_r2,
 )
-from silver.abdm_normalize import (
+from silver.normalization.abdm_normalize import (
     normalize_brand,
     normalize_clinical_drug,
     normalize_lookup,
@@ -29,9 +29,9 @@ from silver.abdm_normalize import (
     normalize_supplier,
     sha256_json,
 )
-from silver.pg_ops import _SilverDb, configure_dlt_postgres_env
-from silver.recovery import _abort_pending_packages
-from silver.schema_hints import DEFAULT_MAX_ERROR_RATE, SilverQualityGateError
+from silver.dlt.pg_ops import _SilverDb, configure_dlt_postgres_env
+from silver.dlt.recovery import _abort_pending_packages
+from silver.dlt.schema_hints import DEFAULT_MAX_ERROR_RATE, SilverQualityGateError
 
 load_dotenv()
 logger = logging.getLogger(__name__)

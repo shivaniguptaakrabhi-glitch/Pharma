@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from bronze.r2_upload import (
+from bronze.tata_1mg.r2_upload import (
     PostgresLoadError,
     R2PipelineError,
     build_partitions,

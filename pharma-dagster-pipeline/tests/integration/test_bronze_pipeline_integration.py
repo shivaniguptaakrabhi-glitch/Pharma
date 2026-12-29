@@ -5,8 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from bronze.cycle import done_urls, finish_cycle, load_cycle, set_stage, start_cycle
-from bronze.r2_upload import repartition_raw, upload_data_batches
+from bronze.tata_1mg.cycle import done_urls, finish_cycle, load_cycle, set_stage, start_cycle
+from bronze.tata_1mg.r2_upload import repartition_raw, upload_data_batches
 from pharma_pipeline.assets.bronze import (
     _backup_file_to_r2,
     _load_cached_mapped_urls,

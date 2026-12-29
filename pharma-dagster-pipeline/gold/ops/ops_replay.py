@@ -9,9 +9,9 @@ import os
 from dotenv import load_dotenv
 import psycopg
 
-from gold.build_tables_v2 import compute_gold_v2_quality_metrics, sync_gold_v2_from_silver
-from silver.abdm_dlt import run_abdm_silver
-from silver.hospital_loader import run_hospital_silver
+from gold.builders.build_tables_v2 import compute_gold_v2_quality_metrics, sync_gold_v2_from_silver
+from silver.dlt.abdm_dlt import run_abdm_silver
+from silver.dlt.hospital_loader import run_hospital_silver
 
 load_dotenv()
 

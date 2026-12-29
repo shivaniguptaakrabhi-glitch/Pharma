@@ -9,14 +9,14 @@ from dagster import Failure
 from dlt.pipeline.exceptions import PipelineStepFailed
 
 from pharma_pipeline.assets.silver import _as_failure
-from silver.dlt_loader import (
+from silver.dlt.dlt_loader import (
     SilverLoadError,
     SilverLockError,
     SilverQualityGateError,
     _find_unwrapped_cause,
     _open_input_source,
 )
-from silver.normalize import JSONStreamError
+from silver.normalization.normalize import JSONStreamError
 from tests.conftest import FakeS3Client
 
 

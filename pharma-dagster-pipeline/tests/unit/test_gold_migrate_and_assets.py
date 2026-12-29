@@ -5,8 +5,8 @@ from __future__ import annotations
 import pytest
 from dagster import AssetCheckResult, build_asset_context
 
-from gold.build_tables import GOLD_BUSINESS_TABLES
-from gold.migrate import list_migration_files, render_migration_sql
+from gold.builders.build_tables import GOLD_BUSINESS_TABLES
+from gold.ops.migrate import list_migration_files, render_migration_sql
 from pharma_pipeline.assets import gold as gold_assets
 from pharma_pipeline.resources import PostgresResource
 

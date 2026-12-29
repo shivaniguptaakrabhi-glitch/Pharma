@@ -16,9 +16,9 @@ import psycopg  # Kept at module level so unit tests can patch silver.dlt_loader
 from botocore.exceptions import ClientError
 from dotenv import load_dotenv
 
-from bronze.r2_upload import get_s3_client, list_existing_keys
-from silver.normalize import JSONStreamError, iter_local_records, iter_s3_records
-from silver.pg_ops import (
+from bronze.tata_1mg.r2_upload import get_s3_client, list_existing_keys
+from silver.normalization.normalize import JSONStreamError, iter_local_records, iter_s3_records
+from silver.dlt.pg_ops import (
     _SilverDb,
     _get_postgres_merge_counts,
     _get_postgres_row_count,
@@ -27,7 +27,7 @@ from silver.pg_ops import (
     fetch_chunk_hashes,
     fetch_chunk_image_state,
 )
-from silver.recovery import (
+from silver.dlt.recovery import (
     _abort_pending_packages,
     _has_pending_packages,
     _source_slug,
@@ -39,8 +39,8 @@ from silver.recovery import (
     prepare_pending_packages,
     recover_pending_source,
 )
-from silver.resources import make_silver_resources
-from silver.schema_hints import (
+from silver.dlt.resources import make_silver_resources
+from silver.dlt.schema_hints import (
     DEFAULT_MAX_ERROR_RATE,
     EXPLICIT_COLUMNS,
     NESTED_HINTS,

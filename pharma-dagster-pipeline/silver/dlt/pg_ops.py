@@ -10,7 +10,7 @@ from typing import Any
 import psycopg
 from psycopg import sql
 
-from silver.schema_hints import SilverLockError
+from silver.dlt.schema_hints import SilverLockError
 
 
 def configure_dlt_postgres_env(pg_dsn: str | None = None) -> str | None:
@@ -23,7 +23,7 @@ def configure_dlt_postgres_env(pg_dsn: str | None = None) -> str | None:
 
 def _connect(dsn: str, **kwargs: Any) -> Any:
     """Open a psycopg connection (honoring monkeypatches on silver.dlt_loader.psycopg if present)."""
-    loader = sys.modules.get("silver.dlt_loader")
+    loader = sys.modules.get("silver.dlt.dlt_loader")
     pg = getattr(loader, "psycopg", psycopg) if loader is not None else psycopg
     return pg.connect(dsn, **kwargs)
 

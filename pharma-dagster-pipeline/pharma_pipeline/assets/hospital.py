@@ -14,15 +14,15 @@ from dagster import (
     asset,
 )
 
-from bronze.hospital_ingest import (
+from bronze.hospital.hospital_ingest import (
     download_hospital_raw_from_r2,
     find_latest_hospital_r2_key,
     upload_hospital_raw_to_r2,
 )
 from pharma_pipeline.constants import POSTGRES_POOL
 from pharma_pipeline.resources import PostgresResource, R2Resource
-from silver.hospital_loader import run_hospital_silver
-from silver.schema_hints import DEFAULT_MAX_ERROR_RATE, SilverQualityGateError
+from silver.dlt.hospital_loader import run_hospital_silver
+from silver.dlt.schema_hints import DEFAULT_MAX_ERROR_RATE, SilverQualityGateError
 
 __all__ = [
     "HospitalIngestConfig",

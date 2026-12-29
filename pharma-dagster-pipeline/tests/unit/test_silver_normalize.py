@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from silver.normalize import normalize_record, normalize_strength_unit, parse_salt_ingredients
+from silver.normalization.normalize import normalize_record, normalize_strength_unit, parse_salt_ingredients
 
 
 def test_parse_salt_ingredients_splits_and_extracts_units():
