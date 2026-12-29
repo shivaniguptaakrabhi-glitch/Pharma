@@ -67,3 +67,41 @@ def test_normalize_record_verifies_image_key_and_computes_hash():
     # Unverified image key is omitted
     out_missing = normalize_record(raw, s3_image_prefix="1mg/images", verified_image_keys=set())
     assert "image_s3_key" not in out_missing
+
+
+def test_snomed_mapping_and_equivalent_medicine_linking():
+    from silver.normalization import (
+        are_equivalent_medicines,
+        lookup_snomed_substance,
+        normalize_medicine_name,
+    )
+
+    class _FakeSnowstorm:
+        def search_concepts(self, term, semantic_tag=None, limit=5):
+            if term.lower() in {"paracetamol", "acetaminophen"}:
+                return {"items": [{"conceptId": "387517004", "pt": "Acetaminophen", "active": True}]}
+            return {"items": []}
+
+    sctid = lookup_snomed_substance("Paracetamol", snowstorm_client=_FakeSnowstorm())
+    assert sctid == 387517004
+    assert normalize_medicine_name("Dolo 650mg Tablet") == "Dolo 650 mg Tablet"
+
+    snomed_map = {"paracetamol": sctid}
+    med_1mg = {
+        "dosage_form": "Tablet",
+        "ingredients": [
+            {"ingredient_name": "Tramadol", "strength_mg": 37.5},
+            {"ingredient_name": "Paracetamol", "strength_mg": 325},
+        ],
+    }
+    med_abdm = {
+        "dosage_form": "Oral tablet",
+        "ingredients": [
+            {"ingredient_name": "Acetaminophen", "snomed_sctid": 387517004, "strength_mg": 325},
+            {"ingredient_name": "Tramadol", "strength_mg": 37.5},
+        ],
+    }
+    ok, reason, conf = are_equivalent_medicines(med_1mg, med_abdm, snomed_by_name=snomed_map)
+    assert ok is True
+    assert reason == "snomed_composition_match"
+    assert conf == 1.0

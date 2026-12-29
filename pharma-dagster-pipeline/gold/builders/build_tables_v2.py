@@ -606,86 +606,16 @@ def _resolve_snomed_substance_aliases(
     unmatched_names: list[str],
     abdm_ing_by_sctid: dict[int, str],
 ) -> dict[str, int]:
-    """Exact-only Snowstorm SNOMED CT substance lookup (cached in gold.entity_aliases)."""
-    resolved: dict[str, int] = {}
-    if not unmatched_names or not abdm_ing_by_sctid:
-        return resolved
-    # 1. Load cached entity_aliases already linked to ABDM substances
-    with target_conn.cursor() as cur:
-        cur.execute(
-            """
-            SELECT LOWER(ea.alias_text), i.snomed_sctid
-            FROM gold.entity_aliases ea
-            JOIN gold.ingredients i ON i.ingredient_id = ea.ingredient_id
-            WHERE ea.alias_type = 'snomed_substance_synonym'
-              AND i.snomed_sctid IS NOT NULL
-            """
-        )
-        for alias_l, sctid in cur.fetchall():
-            if alias_l and int(sctid) in abdm_ing_by_sctid:
-                resolved[alias_l] = int(sctid)
+    """Delegate SNOMED CT substance alias resolution to silver.normalization.snomed_mapping."""
+    from silver.normalization.snomed_mapping import resolve_snomed_substance_aliases
 
-    still_missing = sorted({n.strip() for n in unmatched_names if n and n.strip().lower() not in resolved})
-    if not still_missing or os.getenv("SNOWSTORM_ENABLED", "").strip().lower() not in {"1", "true", "yes"}:
-        return resolved
-
-    try:
-        from pharma_core.context import load_core_config
-        from pharma_core.snowstorm_client import SnowstormClient
-    except ImportError:
-        return resolved
-
-    cfg = load_core_config(os.environ)
-    if not cfg.snowstorm_enabled:
-        return resolved
-
-    client = SnowstormClient(cfg)
-    alias_rows: list[tuple[str, str, str, int]] = []
-    try:
-        for term in still_missing:
-            try:
-                res = client.search_concepts(term, semantic_tag="substance", limit=5)
-            except Exception:
-                continue
-            items = [it for it in (res.get("items") or []) if it.get("active", True)]
-            # Strict accuracy gate: accept ONLY if an active substance's SCTID exists in ABDM
-            # and matches deterministically (single active candidate or exact FSN/PT match).
-            term_l = term.lower()
-            exact_hits = [
-                it for it in items
-                if str(it.get("conceptId") or "").isdigit()
-                and int(it["conceptId"]) in abdm_ing_by_sctid
-                and (
-                    (it.get("pt") or "").strip().lower() == term_l
-                    or (it.get("fsn") or "").split("(")[0].strip().lower() == term_l
-                    or len(items) == 1
-                )
-            ]
-            if len(exact_hits) == 1:
-                sctid = int(exact_hits[0]["conceptId"])
-                resolved[term_l] = sctid
-                ing_uid = abdm_ing_by_sctid[sctid]
-                ea_uid = str(uuid.uuid5(_NS, f"ea:snomed_syn:{term_l}:{sctid}"))
-                alias_rows.append((ea_uid, ing_uid, term_l, sctid))
-    finally:
-        client.close()
-
-    if alias_rows:
-        with target_conn.cursor() as cur:
-            _executemany_batched(
-                cur,
-                """
-                INSERT INTO gold.entity_aliases (
-                    alias_id, entity_scope, ingredient_id, alias_text, alias_type, source_id, confidence_score
-                )
-                VALUES (%s, 'ingredient', %s, %s, 'snomed_substance_synonym', %s, 1.0000)
-                ON CONFLICT DO NOTHING
-                """,
-                [(ea_uid, ing_uid, term_l, SOURCE_ABDM_ID) for ea_uid, ing_uid, term_l, _ in alias_rows],
-                "onemg.snomed_substance_aliases",
-            )
-        target_conn.commit()
-    return resolved
+    return resolve_snomed_substance_aliases(
+        target_conn,
+        unmatched_names,
+        abdm_ing_by_sctid,
+        source_abdm_id=SOURCE_ABDM_ID,
+        executemany_fn=_executemany_batched,
+    )
 
 
 def _match_abdm_clinical_drug(

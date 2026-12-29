@@ -392,7 +392,9 @@ class NormalizedIngredient(BaseModel):
     @model_validator(mode="after")
     def _set_slug_and_mg(self) -> "NormalizedIngredient":
         if self.ingredient_name and not self.ingredient_slug:
-            self.ingredient_slug = re.sub(r"[^a-z0-9]+", "-", self.ingredient_name.lower()).strip("-")
+            from silver.normalization.snomed_mapping import canonical_ingredient_slug
+
+            self.ingredient_slug = canonical_ingredient_slug(self.ingredient_name)
         if self.strength_unit is not None:
             self.strength_unit = normalize_strength_unit(self.strength_unit)
         if self.strength_mg is None:
