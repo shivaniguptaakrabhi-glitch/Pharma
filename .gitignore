@@ -1,0 +1,50 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Secrets & environment files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+
+# Local databases, logs & runtime state
+*.sqlite3
+*.db
+*.log
+data/
+storage/
+output/
+.dagster_home/
+.dlt/
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Excluded local/v1 directories (not pushed)
+Pharma/
+pharma-ai-app-py/
+pharma-grpc-api-py/
+pharma-mcp-server-py/
+test_results.txt
+
+
+Pharma-dagster/

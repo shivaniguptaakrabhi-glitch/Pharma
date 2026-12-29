@@ -1,0 +1,79 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+
+# Environment variables
+.env
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# VS Code
+.vscode/
+
+# Dagster
+.dagster_home/
+storage/
+
+# Logs
+*.log
+backfill.log
+r2_pipeline.log
+
+# Output data
+output/
+bronze/output/
+silver/output/
+gold/output/
+
+# Large generated files
+drug_urls.txt
+audit_broken_links.txt
+audit_orphan_files.txt
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Python build files
+build/
+dist/
+*.egg-info/
+
+# Pytest
+.pytest_cache/
+
+# Mypy
+.mypy_cache/
+
+# Ruff
+.ruff_cache/
+
+# Coverage
+.coverage
+htmlcov/
+
+# Local databases
+*.db
+*.sqlite
+*.sqlite3
+
+# Temporary files
+*.tmp
+*.temp
+
+# Temporary Dagster directories
+.tmp_dagster_home*/
+**/.tmp_dagster_home*/
+
+*.sqlite
+*.log
+audit_*.txt
+
+# ABDM data files (large, and covered by the dataset's licence)
+CommonDrugCodesForIndia_FlatFilePackage/*Master.txt
+*.zip

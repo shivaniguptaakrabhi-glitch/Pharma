@@ -1,0 +1,331 @@
+"""Unit tests for relationship nomenclature mapping and multi-drug regimen safety scoring."""
+
+from __future__ import annotations
+
+from pharma_core.abdm_client import AbdmHybridClient
+from pharma_core.cache import RedisCacheManager
+from pharma_core.clinical_rules import ClinicalRulesEngine
+from pharma_core.context import load_core_config
+from pharma_core.relationship_engine import RelationshipIntelligenceEngine
+from tests.fakes import FakeRedis, TENANT_A, USER_A
+
+
+class _FakeNomRepo:
+    def get_nomenclature_mapping(self, **_kwargs):
+        return {
+            "presentation_id": "p-1",
+            "clinical_drug": {
+                "clinical_drug_id": "cd-1",
+                "abdm_generic_sctid": None,
+                "canonical_name": "Paracetamol 650 mg Tablet",
+                "dosage_form": "Tablet",
+                "ing_strengths_mg": [650],
+            },
+            "crosswalks": [],
+            "abdm_nomenclature_candidates": [
+                {
+                    "clinical_drug_id": "cd-abdm-2",
+                    "abdm_generic_sctid": "372665008000000002",
+                    "canonical_name": "Paracetamol 500 mg Capsule",
+                    "dosage_form": "Capsule",
+                    "ing_strengths_mg": [500],
+                },
+                {
+                    "clinical_drug_id": "cd-abdm-1",
+                    "abdm_generic_sctid": "372665008000000001",
+                    "canonical_name": "Paracetamol 650 mg Tablet",
+                    "dosage_form": "Tablet",
+                    "ing_strengths_mg": [650],
+                },
+            ],
+        }
+
+
+def test_nomenclature_ranks_exact_form_and_name_first() -> None:
+    cfg = load_core_config({})
+    cache = RedisCacheManager(FakeRedis())
+    rel = RelationshipIntelligenceEngine(_FakeNomRepo(), AbdmHybridClient(cfg, cache))  # type: ignore[arg-type]
+    out = rel.map_nomenclature(
+        tenant_id=TENANT_A,
+        user_subject=USER_A,
+        snapshot={"show_unverified_crosswalks": False},
+        identifier="p-1",
+    )
+    assert out["mapping_status"] == "local_candidate_matched"
+    top = out["suggested_abdm_mappings"][0]
+    assert top["abdm_generic_sctid"] == "372665008000000001"
+    assert top["computed_confidence"] >= 0.9
+
+
+class _FakeRegimenRepo:
+    def fetch_regimen_clinical_data(self, **_kwargs):
+        return {
+            "resolved_drugs": [
+                {"presentation_id": "p1", "clinical_drug_id": "cd1", "canonical_name": "Drug A"},
+                {"presentation_id": "p2", "clinical_drug_id": "cd2", "canonical_name": "Drug B"},
+            ],
+            "drug_ingredients": [
+                {"clinical_drug_id": "cd1", "ingredient_id": "i1", "ingredient_name": "Paracetamol", "strength_raw": "500 mg", "strength_mg": "500"},
+                {"clinical_drug_id": "cd2", "ingredient_id": "i2", "ingredient_name": "Warfarin", "strength_raw": "5 mg", "strength_mg": "5"},
+            ],
+            "direct_ingredients": [],
+            "ingredient_interactions": [
+                {"ingredient_a_id": "i1", "ingredient_b_id": "i2", "severity": "major", "effect": "INR rise", "advice": "Monitor INR"}
+            ],
+            "safety_advice": [
+                {"clinical_drug_id": "cd2", "interaction_type": "pregnancy", "status": "CONTRAINDICATED", "description": "Teratogenic", "source_code": "abdm"}
+            ],
+            "food_interactions": [],
+            "drug_interactions": [
+                {"clinical_drug_id": "cd1", "interacting_drug_name": "Warfarin", "severity": "major", "effect": "Bleeding risk", "advice": "Monitor INR", "source_code": "abdm"}
+            ],
+        }
+
+
+def test_regimen_safety_flags_contraindicated_risk_and_cross_ddi() -> None:
+    rules = ClinicalRulesEngine(_FakeRegimenRepo())  # type: ignore[arg-type]
+    res = rules.check_regimen_safety(
+        tenant_id=TENANT_A,
+        user_subject=USER_A,
+        presentation_ids=["p1", "p2"],
+        clinical_drug_ids=[],
+        ingredient_ids=[],
+        patient_flags=["pregnancy"],
+    )
+    assert res["overall_risk_level"] == "contraindicated"
+    assert res["duplicate_ingredients"] == []
+    assert len(res["ingredient_interactions"]) == 1
+    assert len(res["matched_regimen_drug_interactions"]) == 1
+    assert res["matched_regimen_drug_interactions"][0]["interacting_drug_name"] == "Warfarin"
+    assert res["safety_alerts"][0]["status"] == "CONTRAINDICATED"
+
+
+class _FakeDirectAndUnitRepo:
+    def fetch_regimen_clinical_data(self, **_kwargs):
+        return {
+            "resolved_drugs": [
+                {"presentation_id": "p1", "presentation_name": "VitD 60K", "clinical_drug_id": "cd1", "canonical_name": "Cholecalciferol 60000 IU"},
+                {"presentation_id": "p2", "presentation_name": "VitD Plus", "clinical_drug_id": "cd2", "canonical_name": "Cholecalciferol 60000 IU + Calcium"},
+            ],
+            "drug_ingredients": [
+                {"clinical_drug_id": "cd1", "ingredient_id": "i-vitd", "ingredient_name": "Cholecalciferol", "strength_raw": "60000 IU", "strength_mg": None, "normalized_value": "60000", "normalized_unit": "iu"},
+                {"clinical_drug_id": "cd2", "ingredient_id": "i-vitd", "ingredient_name": "Cholecalciferol", "strength_raw": "60000 IU", "strength_mg": None, "normalized_value": "60000", "normalized_unit": "iu"},
+            ],
+            "direct_ingredients": [
+                {"ingredient_id": "i-vitd", "ingredient_name": "Cholecalciferol"},
+            ],
+            "ingredient_interactions": [],
+            "safety_advice": [],
+            "food_interactions": [],
+            "drug_interactions": [],
+        }
+
+
+def test_regimen_detects_non_mg_iu_duplicates_and_direct_ingredients() -> None:
+    rules = ClinicalRulesEngine(_FakeDirectAndUnitRepo())  # type: ignore[arg-type]
+    res = rules.check_regimen_safety(
+        tenant_id=TENANT_A,
+        user_subject=USER_A,
+        presentation_ids=["p1", "p2"],
+        clinical_drug_ids=[],
+        ingredient_ids=["i-vitd"],
+        patient_flags=[],
+    )
+    assert res["overall_risk_level"] == "high"
+    assert len(res["duplicate_ingredients"]) == 1
+    assert res["duplicate_ingredients"][0]["drug_count"] == 3
+
+
+class _FakeRelRepo:
+    def get_candidates_by_policy(self, **_kwargs):
+        return {
+            "presentation_id": "p-main",
+            "clinical_drug_id": "cd-main",
+            "redirected_from_merged_id": "p-old",
+            "base_clinical_drug": {
+                "clinical_drug_id": "cd-main",
+                "abdm_generic_sctid": "372665008000000001",
+                "canonical_name": "Paracetamol 650 mg Tablet",
+                "dosage_form": "Tablet",
+                "routes": [{"route_name": "Oral", "snomed_sctid": "26643006"}],
+            },
+            "policy_applied": "same_ingredients",
+            "items": [
+                {
+                    "presentation_id": "p-eq",
+                    "presentation_name": "Crocin 650 Tablet",
+                    "brand_drug_name": "Crocin 650",
+                    "source_code": "abdm",
+                    "in_hospital_formulary": True,
+                }
+            ],
+            "alternatives": [
+                {
+                    "presentation_id": "p-500",
+                    "presentation_name": "Dolo 500 Tablet",
+                    "salt_composition_display": "Paracetamol (500mg)",
+                    "in_hospital_formulary": False,
+                }
+            ],
+            "form_variants": [
+                {
+                    "presentation_id": "p-syp",
+                    "presentation_name": "Dolo Syrup",
+                    "dosage_form": "Syrup",
+                    "release_characteristic": None,
+                    "in_hospital_formulary": False,
+                }
+            ],
+            "brand_family_siblings": [
+                {
+                    "presentation_id": "p-fam",
+                    "presentation_name": "Doloplus Tablet",
+                    "salt_composition_display": "Paracetamol + Ibuprofen",
+                    "in_hospital_formulary": False,
+                }
+            ],
+            "limit": 25,
+            "offset": 0,
+            "has_more": False,
+        }
+
+    def get_pack_variants(self, **_kwargs):
+        return [
+            {
+                "presentation_id": "p-pack-10",
+                "presentation_name": "Dolo 650 (10 Tab)",
+                "pack_quantity": "10",
+                "pack_unit": "tablets",
+                "packaging_type": "strip",
+                "in_hospital_formulary": True,
+            }
+        ]
+
+
+def test_relationship_engine_edges_and_type_filtering() -> None:
+    cfg = load_core_config({})
+    cache = RedisCacheManager(FakeRedis())
+    rel = RelationshipIntelligenceEngine(_FakeRelRepo(), AbdmHybridClient(cfg, cache))  # type: ignore[arg-type]
+
+    all_edges = rel.get_relationships(
+        tenant_id=TENANT_A,
+        user_subject=USER_A,
+        snapshot={"candidate_matching_policy": "strict_clinical_drug"},
+        identifier="p-old",
+        relationship_types=None,
+        limit=25,
+        offset=0,
+    )
+    types = [e["type"] for e in all_edges["items"]]
+    assert types == [
+        "BRAND_OF",
+        "PACK_VARIANT_OF",
+        "SAME_CLINICAL_COMPOSITION",
+        "STRENGTH_VARIANT_OF",
+        "DOSAGE_FORM_VARIANT_OF",
+        "BRAND_FAMILY_SIBLING",
+    ]
+    assert all_edges["redirected_from_merged_id"] == "p-old"
+    assert all_edges["items"][0]["routes"][0]["route_name"] == "Oral"
+
+    filtered = rel.get_relationships(
+        tenant_id=TENANT_A,
+        user_subject=USER_A,
+        snapshot={},
+        identifier="p-main",
+        relationship_types=["PACK_VARIANT_OF", "BRAND_OF"],
+        limit=25,
+        offset=0,
+    )
+    assert {e["type"] for e in filtered["items"]} == {"BRAND_OF", "PACK_VARIANT_OF"}
+
+
+class _FakeFkDdiRepo:
+    def fetch_regimen_clinical_data(self, **_kwargs):
+        return {
+            "resolved_drugs": [
+                {"presentation_id": "p1", "clinical_drug_id": "cd1", "canonical_name": "Drug Alpha"},
+                {"presentation_id": "p2", "clinical_drug_id": "cd2", "canonical_name": "Brand Beta"},
+            ],
+            "drug_ingredients": [
+                {"clinical_drug_id": "cd1", "ingredient_id": "ing-1", "ingredient_name": "Salicylic Acid", "strength_mg": "100"},
+                {"clinical_drug_id": "cd2", "ingredient_id": "ing-2", "ingredient_name": "Acenocoumarol", "strength_mg": "2"},
+            ],
+            "direct_ingredients": [],
+            "ingredient_interactions": [],
+            "safety_advice": [],
+            "food_interactions": [],
+            "drug_interactions": [
+                {
+                    "clinical_drug_id": "cd1",
+                    "interacting_ingredient_id": "ing-2",
+                    "interacting_clinical_drug_id": None,
+                    "interacting_drug_name": "Oral Vitamin K Antagonist",
+                    "severity": "major",
+                    "effect": "Hemorrhage risk",
+                    "advice": "Avoid combination",
+                    "source_code": "abdm",
+                }
+            ],
+        }
+
+
+def test_regimen_safety_matches_typed_fk_ddi_before_text() -> None:
+    rules = ClinicalRulesEngine(_FakeFkDdiRepo())  # type: ignore[arg-type]
+    res = rules.check_regimen_safety(
+        tenant_id=TENANT_A,
+        user_subject=USER_A,
+        presentation_ids=["p1", "p2"],
+        clinical_drug_ids=[],
+        ingredient_ids=[],
+        patient_flags=[],
+    )
+    assert res["overall_risk_level"] == "high"
+    assert len(res["matched_regimen_drug_interactions"]) == 1
+    assert res["matched_regimen_drug_interactions"][0]["match_basis"] == "typed_foreign_key"
+
+
+class _FakePrescriptionRepo:
+    def fetch_regimen_clinical_data(self, **_kwargs):
+        return {
+            "resolved_drugs": [
+                {"presentation_id": "p-cur", "presentation_name": "Calpol 500", "clinical_drug_id": "cd-cur", "canonical_name": "Paracetamol 500 mg Tablet"},
+                {"presentation_id": "p-new", "presentation_name": "Combiflam", "clinical_drug_id": "cd-new", "canonical_name": "Ibuprofen 400 + Paracetamol 325"},
+            ],
+            "drug_ingredients": [
+                {"clinical_drug_id": "cd-cur", "ingredient_id": "ing-pcm", "ingredient_name": "Paracetamol", "strength_mg": "500"},
+                {"clinical_drug_id": "cd-new", "ingredient_id": "ing-ibu", "ingredient_name": "Ibuprofen", "strength_mg": "400"},
+                {"clinical_drug_id": "cd-new", "ingredient_id": "ing-pcm", "ingredient_name": "Paracetamol", "strength_mg": "325"},
+            ],
+            "direct_ingredients": [],
+            "ingredient_interactions": [],
+            "ingredient_safety_advice": [
+                {"ingredient_id": "ing-ibu", "ingredient_name": "Ibuprofen", "safety_type": "kidney", "status": "CAUTION", "description": "Use caution in renal impairment", "source_code": "abdm"}
+            ],
+            "safety_advice": [],
+            "food_interactions": [],
+            "drug_interactions": [],
+            "formulary_readiness": [
+                {"presentation_id": "p-new", "local_drug_code": "HOSP-COMB", "stock_qty": "0", "availability_status": "out_of_stock"}
+            ],
+        }
+
+
+def test_check_prescription_flags_allergies_proposed_duplicates_and_stock() -> None:
+    rules = ClinicalRulesEngine(_FakePrescriptionRepo())  # type: ignore[arg-type]
+    out = rules.check_prescription(
+        tenant_id=TENANT_A,
+        user_subject=USER_A,
+        current_presentation_ids=["p-cur"],
+        proposed_presentation_ids=["p-new"],
+        patient_flags=["kidney"],
+        allergy_ingredients=["ibuprofen"],
+        include_ingredient_safety=True,
+    )
+    assert out["overall_risk_level"] == "contraindicated"
+    assert len(out["allergy_alerts"]) == 1
+    assert out["allergy_alerts"][0]["involves_proposed"] is True
+    assert out["duplicate_ingredients"][0]["involves_proposed"] is True
+    assert out["ingredient_safety_alerts"][0]["evidence_scope"] == "ingredient_level"
+    assert out["formulary_readiness"][0]["availability_status"] == "out_of_stock"
+

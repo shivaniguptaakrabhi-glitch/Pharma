@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pharma Gold v2 Clinical AI Assistant</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --sidebar: #0f172a;
+      --sidebar-hover: #1e293b;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #64748b;
+      --accent: #059669;
+      --accent-dark: #047857;
+      --accent-soft: #ecfdf5;
+      --user-bubble: #0f172a;
+      --danger: #dc2626;
+      --danger-soft: #fef2f2;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif; color: var(--text); background: var(--bg); }
+    .layout { display: flex; height: 100vh; overflow: hidden; }
+    .sidebar { width: 290px; background: var(--sidebar); color: #f1f5f9; display: flex; flex-direction: column; padding: 16px; gap: 12px; flex-shrink: 0; overflow-y: auto; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; }
+    .brand-badge { width: 32px; height: 32px; border-radius: 8px; background: var(--accent); display: grid; place-items: center; font-weight: 800; color: #fff; font-size: 14px; }
+    .new-chat-btn { width: 100%; padding: 9px 12px; border-radius: 8px; border: 1px solid #334155; background: transparent; color: #fff; font-weight: 600; font-size: 13px; cursor: pointer; text-align: left; }
+    .new-chat-btn:hover { background: var(--sidebar-hover); }
+    .sidebar-section-title { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: #94a3b8; margin-top: 4px; font-weight: 600; }
+    .source-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+    .pill { padding: 5px 9px; border-radius: 999px; font-size: 11.5px; border: 1px solid #334155; background: rgba(255,255,255,0.05); color: #cbd5e1; cursor: pointer; }
+    .pill.active { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+    .sample-btn { width: 100%; text-align: left; padding: 8px 10px; border-radius: 7px; border: none; background: rgba(255,255,255,0.05); color: #cbd5e1; font-size: 12px; line-height: 1.35; cursor: pointer; margin-bottom: 5px; }
+    .sample-btn:hover { background: var(--sidebar-hover); color: #fff; }
+    .main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+    .topbar { padding: 12px 20px; background: var(--surface); border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .status-badge { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; padding: 4px 10px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-dark); font-weight: 600; }
+    .status-badge.bad { background: var(--danger-soft); color: var(--danger); }
+    .chat-scroll { flex: 1; overflow-y: auto; padding: 20px; display: flex; flex-direction: column; gap: 14px; }
+    .msg { max-width: 820px; padding: 12px 16px; border-radius: 12px; line-height: 1.5; font-size: 14px; white-space: pre-wrap; }
+    .msg.user { align-self: flex-end; background: var(--user-bubble); color: #fff; }
+    .msg.model { align-self: flex-start; background: var(--surface); border: 1px solid var(--border); }
+    .trace-box { margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: #f1f5f9; font-family: ui-monospace, monospace; font-size: 11.5px; color: #334155; }
+    .composer { padding: 14px 20px; background: var(--surface); border-top: 1px solid var(--border); display: flex; gap: 10px; align-items: flex-end; }
+    .composer textarea { flex: 1; resize: none; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); font-family: inherit; font-size: 14px; min-height: 44px; max-height: 140px; }
+    .send-btn { padding: 10px 18px; border-radius: 10px; border: none; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; }
+    .send-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .key-input { width: 100%; padding: 7px 9px; border-radius: 6px; border: 1px solid #334155; background: #1e293b; color: #f8fafc; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-badge">Rx</div>
+        <div>Pharma Gold v2 AI</div>
+      </div>
+      <button class="new-chat-btn" id="newChatBtn">+ New Clinical Session</button>
+
+      <div>
+        <div class="sidebar-section-title">Source Database Scope (Pick Any)</div>
+        <div class="source-pills" id="sourcePills">
+          <button class="pill active" type="button" data-all="true">All Entitled</button>
+          <button class="pill" type="button" data-src="abdm">abdm</button>
+          <button class="pill" type="button" data-src="tata_1mg">tata_1mg</button>
+          <button class="pill" type="button" data-src="hospital">hospital</button>
+          <button class="pill" type="button" data-src="abdm_live">abdm_live</button>
+        </div>
+        <input type="text" class="key-input" id="customSourcesInput" style="margin-top:8px;" placeholder="Custom sources (comma-separated)" />
+      </div>
+
+      <div>
+        <div class="sidebar-section-title">Quick Clinical Prompts</div>
+        <button class="sample-btn" data-prompt="Search for Paracetamol 650 mg Tablet and show its SNOMED SCTID and source provenance.">Search Paracetamol 650 + Provenance</button>
+        <button class="sample-btn" data-prompt="Find in-stock hospital substitutes for Dolo 650 with unit price savings and safety warnings.">Find In-Stock Substitutes</button>
+        <button class="sample-btn" data-prompt="Check prescribing Ibuprofen 400 mg + Paracetamol 325 mg for a patient with kidney impairment and ibuprofen allergy.">Prescription Safety + Allergy Check</button>
+        <button class="sample-btn" data-prompt="Look up SNOMED concept 387517004 and list active clinical drug formulations.">Resolve SNOMED SCTID 387517004</button>
+        <button class="sample-btn" data-prompt="Check hospital formulary stock alerts for any low-stock or out-of-stock medicines.">Hospital Stock Alerts</button>
+      </div>
+
+      <div id="apiKeyWrap" style="display:none;">
+        <div class="sidebar-section-title">Host API Key (x-api-key)</div>
+        <input type="password" class="key-input" id="apiKeyInput" placeholder="Enter host x-api-key" />
+      </div>
+
+      <div>
+        <div class="sidebar-section-title">Saved Threads</div>
+        <div id="threadList" style="display:flex; flex-direction:column; gap:4px; max-height:190px; overflow-y:auto;"></div>
+      </div>
+
+      <div style="margin-top:auto; font-size:11.5px; color:#94a3b8;" id="toolCountInfo">Loading MCP tools...</div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div style="font-weight:600; font-size:14px;">Doctor CDS & Multi-Source Pharmacy Assistant</div>
+        <div class="status-badge" id="statusBadge">Checking...</div>
+      </header>
+      <section class="chat-scroll" id="chatLog">
+        <div class="msg model">Connected to Pharma Gold v2 MCP Host. Pick a source scope on the left or ask any medicine search, substitution, SNOMED lookup, or prescription safety question.</div>
+      </section>
+      <form class="composer" id="chatForm">
+        <textarea id="msgInput" rows="1" placeholder="Ask about medicines, interactions, allergies, substitutes, ABDM SCTIDs, or hospital stock..."></textarea>
+        <button class="send-btn" id="sendBtn" type="submit">Send</button>
+      </form>
+    </main>
+  </div>
+
+  <script>
+    let sessionId = localStorage.getItem("pharma_v2_last_session_id") || null;
+    const selectedSources = new Set();
+
+    const chatLog = document.getElementById("chatLog");
+    const msgInput = document.getElementById("msgInput");
+    const sendBtn = document.getElementById("sendBtn");
+    const statusBadge = document.getElementById("statusBadge");
+    const toolCountInfo = document.getElementById("toolCountInfo");
+    const apiKeyWrap = document.getElementById("apiKeyWrap");
+    const apiKeyInput = document.getElementById("apiKeyInput");
+    const customSourcesInput = document.getElementById("customSourcesInput");
+    const threadList = document.getElementById("threadList");
+
+    function getActiveSourcesList() {
+      const custom = (customSourcesInput.value || "").split(",").map(s => s.trim()).filter(Boolean);
+      return Array.from(new Set([...selectedSources, ...custom]));
+    }
+
+    function syncSourcePills() {
+      const allBtn = document.querySelector('#sourcePills .pill[data-all="true"]');
+      const hasCustom = (customSourcesInput.value || "").trim().length > 0;
+      allBtn.classList.toggle("active", selectedSources.size === 0 && !hasCustom);
+      document.querySelectorAll("#sourcePills .pill[data-src]").forEach(b => {
+        b.classList.toggle("active", selectedSources.has(b.dataset.src));
+      });
+    }
+
+    function headers() {
+      const h = { "Content-Type": "application/json" };
+      const k = apiKeyInput.value.trim();
+      if (k) h["x-api-key"] = k;
+      return h;
+    }
+
+    function appendMessage(role, text, toolCalls = []) {
+      const div = document.createElement("div");
+      div.className = `msg ${role}`;
+      div.textContent = text;
+      if (toolCalls && toolCalls.length) {
+        const box = document.createElement("div");
+        box.className = "trace-box";
+        box.textContent = "MCP Tools:\n" + toolCalls.map(t => `• ${t.tool}(${JSON.stringify(t.arguments)}) [${t.duration_ms}ms]${t.is_error ? " ERROR" : ""}`).join("\n");
+        div.appendChild(box);
+      }
+      chatLog.appendChild(div);
+      chatLog.scrollTop = chatLog.scrollHeight;
+    }
+
+    async function refreshHealth() {
+      try {
+        const r = await fetch("/health");
+        const h = await r.json();
+        statusBadge.textContent = h.mcp_connected ? `MCP OK (${h.tools_loaded} tools) • ${h.gemini_model}` : "MCP Disconnected";
+        statusBadge.className = h.mcp_connected ? "status-badge" : "status-badge bad";
+        toolCountInfo.textContent = `Transport: ${h.mcp_transport} | Gemini ready: ${h.gemini_configured}`;
+        if (h.auth_required) apiKeyWrap.style.display = "block";
+      } catch {
+        statusBadge.textContent = "Host Unreachable";
+        statusBadge.className = "status-badge bad";
+      }
+    }
+
+    document.getElementById("sourcePills").addEventListener("click", (e) => {
+      if (!e.target.classList.contains("pill")) return;
+      if (e.target.dataset.all === "true") {
+        selectedSources.clear();
+        customSourcesInput.value = "";
+      } else {
+        const src = e.target.dataset.src;
+        if (selectedSources.has(src)) selectedSources.delete(src);
+        else selectedSources.add(src);
+      }
+      syncSourcePills();
+    });
+    customSourcesInput.addEventListener("input", syncSourcePills);
+
+    document.querySelectorAll(".sample-btn").forEach(btn => {
+      btn.addEventListener("click", () => { msgInput.value = btn.dataset.prompt; msgInput.focus(); });
+    });
+
+    async function loadThreads() {
+      try {
+        const r = await fetch("/v1/sessions", { headers: headers() });
+        if (!r.ok) return;
+        const data = await r.json();
+        const items = data.items || [];
+        threadList.innerHTML = "";
+        if (!items.length) {
+          threadList.innerHTML = '<div style="font-size:11.5px; color:#64748b;">No saved threads yet.</div>';
+          return;
+        }
+        items.forEach(item => {
+          const row = document.createElement("div");
+          row.style.cssText = "display:flex; align-items:center; gap:4px;";
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "sample-btn";
+          btn.style.cssText = "margin-bottom:0; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" + (item.session_id === sessionId ? " background:#059669; color:#fff; font-weight:600;" : "");
+          btn.textContent = item.title || "Conversation";
+          btn.title = `${item.title} (${item.message_count} msgs)`;
+          btn.addEventListener("click", () => openThread(item.session_id));
+
+          const del = document.createElement("button");
+          del.type = "button";
+          del.className = "pill";
+          del.textContent = "×";
+          del.title = "Delete thread";
+          del.addEventListener("click", async (ev) => {
+            ev.stopPropagation();
+            await fetch(`/v1/sessions/${encodeURIComponent(item.session_id)}`, { method: "DELETE", headers: headers() });
+            if (sessionId === item.session_id) {
+              sessionId = null;
+              localStorage.removeItem("pharma_v2_last_session_id");
+              chatLog.innerHTML = "";
+              appendMessage("model", "Started a new clinical session.");
+            }
+            loadThreads();
+          });
+
+          row.appendChild(btn);
+          row.appendChild(del);
+          threadList.appendChild(row);
+        });
+      } catch {}
+    }
+
+    async function openThread(sid) {
+      try {
+        const r = await fetch(`/v1/sessions/${encodeURIComponent(sid)}`, { headers: headers() });
+        if (!r.ok) return false;
+        const data = await r.json();
+        sessionId = sid;
+        localStorage.setItem("pharma_v2_last_session_id", sid);
+        chatLog.innerHTML = "";
+        (data.messages || []).forEach(m => {
+          appendMessage(m.role === "user" ? "user" : "model", m.text || "", m.tool_calls || []);
+        });
+        loadThreads();
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    document.getElementById("newChatBtn").addEventListener("click", () => {
+      sessionId = null;
+      localStorage.removeItem("pharma_v2_last_session_id");
+      chatLog.innerHTML = "";
+      appendMessage("model", "Started a new clinical session.");
+      loadThreads();
+    });
+
+    document.getElementById("chatForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const text = msgInput.value.trim();
+      if (!text) return;
+      msgInput.value = "";
+      appendMessage("user", text);
+      sendBtn.disabled = true;
+      try {
+        const sources = getActiveSourcesList();
+        const resp = await fetch("/v1/chat", {
+          method: "POST",
+          headers: headers(),
+          body: JSON.stringify({ message: text, session_id: sessionId, sources, include_trace: true }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+          appendMessage("model", `Error (${resp.status}): ${data.detail || "Request failed"}`);
+        } else {
+          sessionId = data.session_id;
+          localStorage.setItem("pharma_v2_last_session_id", sessionId);
+          appendMessage("model", data.reply || "(empty reply)", data.tool_calls || []);
+          loadThreads();
+        }
+      } catch (err) {
+        appendMessage("model", `Network error: ${err}`);
+      } finally {
+        sendBtn.disabled = false;
+      }
+    });
+
+    (async () => {
+      await refreshHealth();
+      await loadThreads();
+      if (sessionId) {
+        const ok = await openThread(sessionId);
+        if (!ok) {
+          sessionId = null;
+          localStorage.removeItem("pharma_v2_last_session_id");
+        }
+      }
+    })();
+  </script>
+</body>
+</html>

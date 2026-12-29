@@ -1,0 +1,10 @@
+mcp>=1.20.0,<3.0.0
+httpx>=0.28.0
+PyJWT>=2.10.0
+cryptography>=44.0.0
+pydantic>=2.10.0
+python-dotenv>=1.0.1
+starlette>=0.40.0
+uvicorn>=0.32.0
+pytest>=8.3.0
+pytest-asyncio>=0.25.0

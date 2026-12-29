@@ -1,0 +1,250 @@
+"""Security tests: config fail-closed gates, secret scrubbing, short-lived JWTs, and HTTP Bearer/JWT middleware."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import importlib.util
+import sys
+import time
+
+import httpx
+import jwt
+import pytest
+from starlette.testclient import TestClient
+
+from app.config import load_config
+from app.mcp_server import create_http_app, create_mcp_server
+from app.rest_client import PharmaRestApiClient, UpstreamApiError
+from app.security import ShortLivedJwtProvider, scrub_sensitive
+
+_REST_API_DIR = str(Path(__file__).resolve().parents[2] / "pharma-rest-api-py")
+_CORE_DIR = str(Path(__file__).resolve().parents[2] / "pharma-intelligence-core")
+for _p in (_REST_API_DIR, _CORE_DIR):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+
+def test_config_rejects_insecure_remote_http_and_unauthenticated_mcp_http() -> None:
+    with pytest.raises(ValueError, match="Refusing insecure plain HTTP"):
+        load_config({"PHARMA_API_BASE_URL": "http://api.hospital.org/v1"})
+
+    with pytest.raises(ValueError, match="requires MCP_HTTP_AUTH_TOKEN or MCP_HTTP_JWT_SECRET"):
+        load_config({"MCP_TRANSPORT": "streamable-http"})
+
+    with pytest.raises(ValueError, match="mTLS"):
+        load_config({"PHARMA_API_CLIENT_CERT_PATH": "/tmp/client.crt"})
+
+    ok_cfg = load_config(
+        {
+            "MCP_TRANSPORT": "streamable-http",
+            "MCP_HTTP_AUTH_TOKEN": "strong-token-value-12345",
+            "PHARMA_API_JWT_SECRET": "a-very-strong-32-plus-character-jwt-secret",
+            "PHARMA_API_TENANT_ID": "11111111-1111-1111-1111-111111111111",
+        }
+    )
+    assert ok_cfg.http_require_auth is True
+    assert ok_cfg.api_auth_mode == "jwt"
+
+
+def test_secret_scrubbing_redacts_tokens_and_keys() -> None:
+    raw = {
+        "Authorization": "Bearer secret.jwt.token",
+        "x-api-key": "super-secret-key",
+        "nested": [{"token": "tok-123", "q": "Dolo 650"}],
+    }
+    cleaned = scrub_sensitive(raw)
+    assert cleaned["Authorization"] == "[REDACTED]"
+    assert cleaned["x-api-key"] == "[REDACTED]"
+    assert cleaned["nested"][0]["token"] == "[REDACTED]"
+    assert cleaned["nested"][0]["q"] == "Dolo 650"
+    assert scrub_sensitive("Bearer abc.def") == "Bearer [REDACTED]"
+
+
+def test_short_lived_jwt_provider_mints_scoped_reader_tokens() -> None:
+    secret = "super-strong-m2m-secret-32-chars-minimum!!"
+    cfg = load_config(
+        {
+            "PHARMA_API_AUTH_MODE": "jwt",
+            "PHARMA_API_JWT_SECRET": secret,
+            "PHARMA_API_TENANT_ID": "11111111-1111-1111-1111-111111111111",
+            "PHARMA_API_JWT_TTL_SEC": "30",
+        }
+    )
+    provider = ShortLivedJwtProvider(cfg)
+    tok1 = provider.get_token()
+    tok2 = provider.get_token()
+    assert tok1 == tok2  # Reused inside short cache window
+
+    decoded = jwt.decode(
+        tok1,
+        secret,
+        algorithms=["HS256"],
+        audience="pharma-rest-api",
+        issuer="pharma-mcp-server-v2",
+    )
+    assert decoded["tenant_id"] == "11111111-1111-1111-1111-111111111111"
+    assert decoded["role"] == "reader"
+    assert decoded["scopes"] == ["pharma:read"]
+    assert decoded["exp"] - decoded["iat"] == 30
+    assert decoded["exp"] > int(time.time())
+
+
+def _import_rest_api_symbols():
+    saved_app = {k: v for k, v in list(sys.modules.items()) if k == "app" or k.startswith("app.")}
+    saved_tests = {k: v for k, v in list(sys.modules.items()) if k == "tests" or k.startswith("tests.")}
+    for k in list(saved_app) + list(saved_tests):
+        sys.modules.pop(k, None)
+    sys.path.insert(0, _CORE_DIR)
+    sys.path.insert(0, _REST_API_DIR)
+    try:
+        from pharma_core.cache import RedisCacheManager
+        from pharma_core.rate_limit import RateLimiter
+        from app.config import load_config as load_rest_cfg  # type: ignore[import-not-found]
+        from app.main import create_app as create_rest_app  # type: ignore[import-not-found]
+        from tests.fakes import FakeGoldV2Repository, FakeRedis, TENANT_A  # type: ignore[import-not-found]
+        return RedisCacheManager, RateLimiter, load_rest_cfg, create_rest_app, FakeGoldV2Repository, FakeRedis, TENANT_A
+    finally:
+        for k in list(sys.modules):
+            if k == "app" or k.startswith("app.") or k == "tests" or k.startswith("tests."):
+                sys.modules.pop(k, None)
+        sys.modules.update(saved_app)
+        sys.modules.update(saved_tests)
+
+
+@pytest.mark.anyio
+async def test_upstream_jwt_auth_and_least_privilege_rbac_against_rest_api() -> None:
+    RedisCacheManager, RateLimiter, load_rest_cfg, create_rest_app, FakeGoldV2Repository, FakeRedis, TENANT_A = (
+        _import_rest_api_symbols()
+    )
+
+    jwt_secret = "shared-m2m-secret-at-least-32-characters!!"
+    rest_cfg = load_rest_cfg(
+        {
+            "AUTH_REQUIRED": "true",
+            "JWT_SECRET": jwt_secret,
+            "JWT_ISSUER": "pharma-mcp-server-v2",
+            "JWT_AUDIENCE": "pharma-rest-api",
+            "REDIS_ENABLED": "true",
+        }
+    )
+    redis_double = FakeRedis()
+    rest_app = create_rest_app(
+        rest_cfg,
+        repo=FakeGoldV2Repository(),  # type: ignore[arg-type]
+        cache=RedisCacheManager(redis_double),
+        rate_limiter=RateLimiter(100, 60000, redis_client=redis_double),
+    )
+
+    mcp_cfg = load_config(
+        {
+            "PHARMA_API_BASE_URL": "http://127.0.0.1:8000/v1",
+            "PHARMA_API_AUTH_MODE": "jwt",
+            "PHARMA_API_JWT_SECRET": jwt_secret,
+            "PHARMA_API_TENANT_ID": TENANT_A,
+            "PHARMA_API_USER_SUBJECT": "alice@hospital-a.org",
+            "PHARMA_API_ROLE": "reader",
+        }
+    )
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=rest_app), base_url="http://127.0.0.1:8000") as async_http:
+        client = PharmaRestApiClient(mcp_cfg, http_client=async_http)
+        res = await client.request_json("GET", "/medicines/search", params={"q": "Dolo", "sources": ["abdm"]})
+        assert res["items"][0]["abdm_generic_sctid"] == "372665008123456789"
+
+        # Least-privilege: default reader token cannot call analyst-only audit endpoints
+        with pytest.raises(UpstreamApiError) as exc_info:
+            await client.request_json("GET", "/audit/events")
+        assert exc_info.value.status_code == 403
+
+
+def test_streamable_http_enforces_bearer_jwt_and_security_headers() -> None:
+    http_jwt_secret = "host-to-mcp-hs256-secret-32-chars-minimum!!"
+    cfg = load_config(
+        {
+            "MCP_TRANSPORT": "streamable-http",
+            "MCP_HTTP_AUTH_TOKEN": "static-bearer-token-999",
+            "MCP_HTTP_JWT_SECRET": http_jwt_secret,
+            "MCP_HTTP_JWT_ISSUER": "pharma-ai-host",
+            "MCP_HTTP_JWT_AUDIENCE": "pharma-mcp-server",
+            "PHARMA_API_JWT_SECRET": "upstream-secret-32-characters-minimum!!",
+            "PHARMA_API_TENANT_ID": "11111111-1111-1111-1111-111111111111",
+        }
+    )
+    client = PharmaRestApiClient(cfg)
+    mcp = create_mcp_server(cfg, client)
+    http_app = create_http_app(cfg, client, mcp)
+
+    with TestClient(http_app, base_url="http://127.0.0.1:3001") as tc:
+        # Unauthenticated /mcp rejected fail-closed with 401
+        r_unauth = tc.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        assert r_unauth.status_code == 401
+        assert r_unauth.headers["WWW-Authenticate"] == "Bearer"
+
+        # Invalid/forged JWT rejected
+        bad_jwt = jwt.encode(
+            {"iss": "evil", "aud": "pharma-mcp-server", "sub": "x", "iat": 1, "exp": 9999999999},
+            http_jwt_secret,
+            algorithm="HS256",
+        )
+        r_bad = tc.post(
+            "/mcp",
+            headers={"Authorization": f"Bearer {bad_jwt}"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+        )
+        assert r_bad.status_code == 401
+
+        # DNS rebinding check rejects foreign Host header
+        r_rebind = tc.post(
+            "/mcp",
+            headers={"Authorization": "Bearer static-bearer-token-999", "Host": "evil.attacker.com"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+        )
+        assert r_rebind.status_code in {400, 403, 421}
+
+        # Valid JWT passes auth middleware and gets security headers
+        now = int(time.time())
+        good_jwt = jwt.encode(
+            {
+                "iss": "pharma-ai-host",
+                "aud": "pharma-mcp-server",
+                "sub": "pharma-ai-host",
+                "iat": now,
+                "exp": now + 60,
+            },
+            http_jwt_secret,
+            algorithm="HS256",
+        )
+        r_ok = tc.post(
+            "/mcp",
+            headers={
+                "Authorization": f"Bearer {good_jwt}",
+                "Accept": "application/json, text/event-stream",
+            },
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "test-client", "version": "1.0"},
+                },
+            },
+        )
+        assert r_ok.status_code == 200
+        assert r_ok.headers["X-Content-Type-Options"] == "nosniff"
+        assert r_ok.headers["X-Frame-Options"] == "DENY"
+        assert r_ok.headers["Cache-Control"] == "no-store"
+
+
+def test_rest_client_preserves_v1_path_prefix() -> None:
+    mcp_cfg = load_config(
+        {
+            "PHARMA_API_BASE_URL": "https://api.example.com/proxy/v1",
+            "PHARMA_API_AUTH_MODE": "jwt",
+            "PHARMA_API_JWT_SECRET": "shared-m2m-secret-at-least-32-characters!!",
+            "PHARMA_API_TENANT_ID": "11111111-1111-1111-1111-111111111111",
+        }
+    )
+    client = PharmaRestApiClient(mcp_cfg)
+    joined = client._client.base_url.join(client._resolve_path("/medicines/search"))
+    assert str(joined) == "https://api.example.com/proxy/v1/medicines/search"

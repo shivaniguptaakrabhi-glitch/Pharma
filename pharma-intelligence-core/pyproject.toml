@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pharma-intelligence-core"
+version = "2.1.0"
+description = "Shared multi-tenant Pharma Gold v2 clinical intelligence, search, ABDM hybrid client, and Redis cache package"
+requires-python = ">=3.11"
+dependencies = [
+    "psycopg[binary,pool]>=3.2.0",
+    "pydantic>=2.10.0",
+    "PyJWT>=2.10.0",
+    "redis>=5.2.0",
+    "httpx>=0.28.0",
+    "python-dotenv>=1.0.1",
+]
+
+[tool.setuptools.packages.find]
+include = ["pharma_core*"]
