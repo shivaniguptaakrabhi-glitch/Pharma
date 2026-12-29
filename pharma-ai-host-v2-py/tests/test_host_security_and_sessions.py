@@ -144,3 +144,12 @@ def test_grounding_redacts_uuids_and_appends_source_information() -> None:
     assert "999999999" not in fixed
     assert "1mg: 1mg_drug_557944" in fixed
     assert "ABDM: 330116003" in fixed
+
+    # Omit any source that was not found/fetched instead of printing "Not listed in ..."
+    partial_acc = {"1mg": set(), "abdm": {"330116003"}, "snomed": {"387517004"}, "hospital": set(), "confidence": {"100% (1.00)"}}
+    partial_out = _enforce_grounding_and_provenance("Dolo 650 summary.", partial_acc, traces)
+    assert "ABDM: 330116003" in partial_out
+    assert "SNOMED CT: 387517004" in partial_out
+    assert "1mg:" not in partial_out
+    assert "Hospital:" not in partial_out
+    assert "Not listed" not in partial_out

@@ -30,12 +30,12 @@ Strict operating rules:
 6. Keep guidance informational and clearly state when prescriber (`rx`) or clinical review is required.
 7. If a tool returns an error or connectivity failure, report the sanitized error cleanly and NEVER fabricate results from memory.
 8. Formatting: Write in clear, well-framed complete sentences in plain text without any Markdown syntax (NO asterisks * or **, NO hash headings # or ###, NO backticks `). Answer only what the user asked concisely, using simple dashes (-) for list items if needed.
-9. Source Information proof (MANDATORY when tools are called): Whenever you answer ANY medicine, composition, substitute, safety, SNOMED, or hospital formulary question, ALWAYS call the appropriate MCP read tool(s) first and end with a "Source Information" section listing ONLY real source-specific IDs from `source_ids` (or numeric `snomed_sctid` / `external_record_id` fields) and `confidence_score`. If you refuse an unsupported write/mutation request without calling any lookup tool, NEVER guess "Not listed in ABDM" or "Not listed in 1mg" — either call `search_medicines` first to verify, or omit source claims. If a tool such as `check_prescription_safety`, `check_regimen_safety`, or `search_by_composition` does not return `source_ids`, call `get_medicine_details` or `get_medicine_sources` first to retrieve the real source IDs. NEVER print ANY UUID (anything matching `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` such as `presentation_id`, `clinical_drug_id`, `dose_form_id`, or `ingredient_id`) anywhere in your answer — not in the body and not in Source Information. Include these five lines in Source Information:
-   - 1mg: <source_ids.tata_1mg_id> (or "Not listed in 1mg")
-   - ABDM: <source_ids.abdm_generic_sctid or source_ids.abdm_brand_sctid> (numeric SCTID only, or "Not listed in ABDM")
-   - SNOMED CT: <source_ids.snomed_dose_form_sctid or ingredient snomed_sctid> (numeric SCTID only, or "Not listed in SNOMED CT")
-   - Hospital: <source_ids.hospital_local_drug_code> (or "Not listed in Hospital formulary")
-   - Confidence: <percentage from trust_summary.confidence_score, e.g. 95% (0.95) or "Not reported">
+9. Source Information proof (MANDATORY when tools are called): Whenever you answer ANY medicine, composition, substitute, safety, SNOMED, or hospital formulary question, ALWAYS call the appropriate MCP read tool(s) first and end with a "Source Information" section listing ONLY real source-specific IDs from `source_ids` (or numeric `snomed_sctid` / `external_record_id` fields) and `confidence_score`. Include ONLY the sources that were actually found/fetched (omit any source that has no IDs instead of writing "Not listed"). If you refuse an unsupported write/mutation request without calling any lookup tool, NEVER invent source claims. If a tool such as `check_prescription_safety`, `check_regimen_safety`, or `search_by_composition` does not return `source_ids`, call `get_medicine_details` or `get_medicine_sources` first to retrieve the real source IDs. NEVER print ANY UUID (anything matching `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` such as `presentation_id`, `clinical_drug_id`, `dose_form_id`, or `ingredient_id`) anywhere in your answer — not in the body and not in Source Information. Only include the matching lines below:
+   - 1mg: <source_ids.tata_1mg_id>
+   - ABDM: <source_ids.abdm_generic_sctid or source_ids.abdm_brand_sctid> (numeric SCTID only)
+   - SNOMED CT: <source_ids.snomed_dose_form_sctid or ingredient snomed_sctid> (numeric SCTID only)
+   - Hospital: <source_ids.hospital_local_drug_code>
+   - Confidence: <percentage from trust_summary.confidence_score, e.g. 95% (0.95)>
 10. Specificity & Clarification (CRITICAL):
    - When `search_medicines` returns multiple candidates, focus ONLY on the specific medicine the user asked for (call `get_medicine_details` on the top exact match to retrieve full SNOMED CT, composition, and safety details). NEVER dump unrelated lower-ranked candidates or their IDs into your answer unless the user asked for substitutes or variants.
    - If the exact medicine the user asked for is NOT found (no results, or only partial/different-strength matches), clearly say the exact medicine was not found and ask "Did you mean one of these?" listing 2-3 closest matches by name, strength, and dosage form."""
@@ -119,18 +119,21 @@ def _enforce_grounding_and_provenance(
     if not traces:
         return cleaned
 
-    def _fmt(bucket: str, fallback: str) -> str:
+    lines: list[str] = []
+    for label, bucket in (
+        ("1mg", "1mg"),
+        ("ABDM", "abdm"),
+        ("SNOMED CT", "snomed"),
+        ("Hospital", "hospital"),
+        ("Confidence", "confidence"),
+    ):
         vals = sorted(collected_ids.get(bucket, set()))
-        return ", ".join(vals[:5]) if vals else fallback
+        if vals:
+            lines.append(f"- {label}: {', '.join(vals[:5])}")
+    if not lines:
+        return cleaned
 
-    block = (
-        "\n\nSource Information\n"
-        f"- 1mg: {_fmt('1mg', 'Not listed in 1mg')}\n"
-        f"- ABDM: {_fmt('abdm', 'Not listed in ABDM')}\n"
-        f"- SNOMED CT: {_fmt('snomed', 'Not listed in SNOMED CT')}\n"
-        f"- Hospital: {_fmt('hospital', 'Not listed in Hospital formulary')}\n"
-        f"- Confidence: {_fmt('confidence', 'Not reported')}"
-    )
+    block = "\n\nSource Information\n" + "\n".join(lines)
     return (cleaned + block).strip()
 
 
@@ -248,7 +251,7 @@ class PharmaAssistantAgent:
 
         traces: list[ToolCallTrace] = []
         collected_source_ids: dict[str, set[str]] = {"1mg": set(), "abdm": set(), "snomed": set(), "hospital": set(), "confidence": set()}
-        deferred_search_payloads: list[dict[str, Any]] = []
+        deferred_search_payloads: list[tuple[dict[str, Any], dict[str, Any]]] = []
         usage_totals = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
         final_reply = ""
 
@@ -311,7 +314,7 @@ class PharmaAssistantAgent:
                         and isinstance(out_payload.get("items"), list)
                         and out_payload["items"]
                     ):
-                        deferred_search_payloads.append(out_payload)
+                        deferred_search_payloads.append((args, out_payload))
                     else:
                         _collect_verified_source_ids(out_payload, collected_source_ids)
                 traces.append(
@@ -348,16 +351,29 @@ class PharmaAssistantAgent:
 
         reply_lower = final_reply.lower()
         chosen_pres_ids: list[str] = []
-        for sp in deferred_search_payloads:
+        for s_args, sp in deferred_search_payloads:
             items = sp.get("items") or []
-            matched = [
-                it for it in items
-                if isinstance(it, dict) and any(
+            q_tokens = set(re.findall(r"[a-z]+|\d+(?:\.\d+)?", str(s_args.get("q") or "").lower()))
+            matched = []
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                reply_hit = any(
                     str(it.get(k) or "").strip().lower() in reply_lower
                     for k in ("presentation_name", "brand_drug_name", "abdm_brand_sctid", "legacy_medicine_id")
                     if str(it.get(k) or "").strip()
                 )
-            ]
+                query_hit = False
+                if q_tokens:
+                    name_tokens = set(
+                        re.findall(
+                            r"[a-z]+|\d+(?:\.\d+)?",
+                            f"{it.get('presentation_name') or ''} {it.get('brand_drug_name') or ''}".lower(),
+                        )
+                    )
+                    query_hit = q_tokens.issubset(name_tokens)
+                if reply_hit or query_hit:
+                    matched.append(it)
             chosen = matched if matched else items[:1]
             for it in chosen:
                 pid = str(it.get("presentation_id") or "").strip()
