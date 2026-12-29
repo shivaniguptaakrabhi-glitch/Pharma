@@ -39,7 +39,7 @@ def lookup_snomed_concept(
     sctid: str,
     request: Request,
     response: Response,
-    include_abdm_live: bool = Query(default=False),
+    include_abdm_live: bool | None = Query(default=None),
     include_snowstorm_live: bool | None = Query(default=None),
     auth_ctx: AuthContext = Depends(require_auth("reader", "pharma:read")),
     service: PharmaRestService = Depends(get_service),

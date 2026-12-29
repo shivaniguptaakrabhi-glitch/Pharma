@@ -152,23 +152,21 @@ def create_mcp_server(config: McpV2Config, client: PharmaRestApiClient) -> FastM
         name="search_medicines",
         title="Search Gold v2 Medicines",
         description=(
-            "Search verified medicines by brand/generic name, embedded strength (e.g. 'Paracetamol 0.5 g'), "
-            "GTIN barcode, hospital alias, or ABDM SCTID. Filter by sources (['abdm'], ['tata_1mg'], ['hospital'], "
-            "or combinations). Returns prices, stock, trust_summary, and source provenance."
+            "Search verified medicines across all entitled sources by brand/generic name, embedded strength (e.g. 'Paracetamol 0.5 g'), "
+            "GTIN barcode, hospital alias, or ABDM SCTID (with automatic live ABDM fallback when not in local catalog). "
+            "Returns prices, stock, trust_summary, and source provenance."
         ),
         annotations=_READ_ONLY,
     )
     async def search_medicines(
         q: Annotated[str | None, Field(default=None, max_length=200, description="Medicine query, salt, alias, GTIN, or SCTID")] = None,
-        sources: Annotated[list[str] | None, Field(default=None, description="Optional source scopes: 'abdm', 'tata_1mg', 'hospital', 'abdm_live'")] = None,
         dosage_form: Annotated[str | None, Field(default=None, max_length=100, description="Exact dosage form filter (e.g. Tablet, Syrup)")] = None,
         availability_status: Annotated[str | None, Field(default=None, max_length=50, description="e.g. in_stock, low_stock, out_of_stock")] = None,
         prescription_required: Annotated[bool | None, Field(default=None)] = None,
-        include_abdm_live: Annotated[bool | None, Field(default=None, description="False stays local offline; True allows live ABDM fallback")] = None,
-        limit: Annotated[int, Field(default=15, ge=1, le=100)] = 15,
+        limit: Annotated[int, Field(default=10, ge=1, le=100)] = 10,
         offset: Annotated[int, Field(default=0, ge=0)] = 0,
     ) -> dict[str, Any]:
-        eff_sources = _effective_sources(sources)
+        eff_sources = _effective_sources(None)
         return await _call_api(
             "search_medicines",
             client.request_json(
@@ -180,12 +178,11 @@ def create_mcp_server(config: McpV2Config, client: PharmaRestApiClient) -> FastM
                     "dosage_form": dosage_form,
                     "availability_status": availability_status,
                     "prescription_required": prescription_required,
-                    "include_abdm_live": include_abdm_live,
                     "limit": limit,
                     "offset": offset,
                 },
             ),
-            args_meta={"q": q, "sources": eff_sources, "limit": limit},
+            args_meta={"q": q, "limit": limit},
         )
 
     @mcp.tool(
@@ -196,10 +193,9 @@ def create_mcp_server(config: McpV2Config, client: PharmaRestApiClient) -> FastM
     )
     async def autocomplete_medicines(
         q: Annotated[str, Field(min_length=1, max_length=200)],
-        sources: Annotated[list[str] | None, Field(default=None)] = None,
         limit: Annotated[int, Field(default=10, ge=1, le=25)] = 10,
     ) -> dict[str, Any]:
-        eff_sources = _effective_sources(sources)
+        eff_sources = _effective_sources(None)
         return await _call_api(
             "autocomplete_medicines",
             client.request_json(
@@ -218,14 +214,12 @@ def create_mcp_server(config: McpV2Config, client: PharmaRestApiClient) -> FastM
     )
     async def get_medicine_details(
         identifier: Annotated[str, Field(min_length=1, max_length=200)],
-        include_abdm_live: Annotated[bool | None, Field(default=None)] = None,
     ) -> dict[str, Any]:
         return await _call_api(
             "get_medicine_details",
             client.request_json(
                 "GET",
                 f"/medicines/{_enc(identifier)}",
-                params={"include_abdm_live": include_abdm_live},
             ),
             args_meta={"identifier": identifier},
         )
@@ -398,11 +392,10 @@ def create_mcp_server(config: McpV2Config, client: PharmaRestApiClient) -> FastM
         ingredients: Annotated[list[dict[str, Any]], Field(min_length=1, max_length=15)],
         exact_match: Annotated[bool, Field(default=True)] = True,
         dosage_form: Annotated[str | None, Field(default=None, max_length=100)] = None,
-        sources: Annotated[list[str] | None, Field(default=None)] = None,
         limit: Annotated[int, Field(default=20, ge=1, le=100)] = 20,
         offset: Annotated[int, Field(default=0, ge=0)] = 0,
     ) -> dict[str, Any]:
-        eff_sources = _effective_sources(sources)
+        eff_sources = _effective_sources(None)
         return await _call_api(
             "search_by_composition",
             client.request_json(
@@ -417,13 +410,13 @@ def create_mcp_server(config: McpV2Config, client: PharmaRestApiClient) -> FastM
                     "offset": offset,
                 },
             ),
-            args_meta={"ingredient_count": len(ingredients), "sources": eff_sources},
+            args_meta={"ingredient_count": len(ingredients)},
         )
 
     @mcp.tool(
         name="recommend_by_ingredient",
         title="Filter Medicines by Active Salt & Strength",
-        description="Find presentations containing a single active ingredient with mg-normalized strength range filtering (`min_strength`, `max_strength`, `unit`) and source scopes.",
+        description="Find presentations containing a single active ingredient with mg-normalized strength range filtering (`min_strength`, `max_strength`, `unit`).",
         annotations=_READ_ONLY,
     )
     async def recommend_by_ingredient(
@@ -432,11 +425,10 @@ def create_mcp_server(config: McpV2Config, client: PharmaRestApiClient) -> FastM
         min_strength: Annotated[str | None, Field(default=None, max_length=40)] = None,
         max_strength: Annotated[str | None, Field(default=None, max_length=40)] = None,
         unit: Annotated[str | None, Field(default=None, max_length=40)] = None,
-        sources: Annotated[list[str] | None, Field(default=None)] = None,
         limit: Annotated[int, Field(default=20, ge=1, le=100)] = 20,
         offset: Annotated[int, Field(default=0, ge=0)] = 0,
     ) -> dict[str, Any]:
-        eff_sources = _effective_sources(sources)
+        eff_sources = _effective_sources(None)
         return await _call_api(
             "recommend_by_ingredient",
             client.request_json(
@@ -452,7 +444,7 @@ def create_mcp_server(config: McpV2Config, client: PharmaRestApiClient) -> FastM
                     "offset": offset,
                 },
             ),
-            args_meta={"ingredient": ingredient_identifier, "sources": eff_sources},
+            args_meta={"ingredient": ingredient_identifier},
         )
 
     @mcp.tool(
@@ -598,18 +590,12 @@ def create_mcp_server(config: McpV2Config, client: PharmaRestApiClient) -> FastM
     )
     async def lookup_snomed_concept(
         sctid: Annotated[str, Field(min_length=1, max_length=20, pattern=r"^\d+$")],
-        include_abdm_live: Annotated[bool, Field(default=False)] = False,
-        include_snowstorm_live: Annotated[bool | None, Field(default=None)] = None,
     ) -> dict[str, Any]:
         return await _call_api(
             "lookup_snomed_concept",
             client.request_json(
                 "GET",
                 f"/terminology/snomed/{_enc(sctid)}",
-                params={
-                    "include_abdm_live": include_abdm_live,
-                    "include_snowstorm_live": include_snowstorm_live,
-                },
             ),
             args_meta={"sctid": sctid},
         )
@@ -643,14 +629,12 @@ def create_mcp_server(config: McpV2Config, client: PharmaRestApiClient) -> FastM
     )
     async def get_nomenclature_mapping(
         identifier: Annotated[str, Field(min_length=1, max_length=200)],
-        include_abdm_live: Annotated[bool, Field(default=False)] = False,
     ) -> dict[str, Any]:
         return await _call_api(
             "get_nomenclature_mapping",
             client.request_json(
                 "GET",
                 f"/medicines/{_enc(identifier)}/nomenclature",
-                params={"include_abdm_live": include_abdm_live},
             ),
             args_meta={"identifier": identifier},
         )
@@ -665,7 +649,6 @@ def create_mcp_server(config: McpV2Config, client: PharmaRestApiClient) -> FastM
         entity_kind: Annotated[CatalogEntityKind, Field(...)],
         q: Annotated[str | None, Field(default=None, max_length=200, description="Query string or party/brand-family name when filtering")] = None,
         role: Annotated[Literal["manufacturer", "marketer"] | None, Field(default=None)] = None,
-        sources: Annotated[list[str] | None, Field(default=None)] = None,
         limit: Annotated[int, Field(default=25, ge=1, le=100)] = 25,
         offset: Annotated[int, Field(default=0, ge=0)] = 0,
     ) -> dict[str, Any]:
@@ -690,7 +673,7 @@ def create_mcp_server(config: McpV2Config, client: PharmaRestApiClient) -> FastM
                 return await client.request_json(
                     "GET",
                     f"/parties/{_enc(q)}/medicines",
-                    params={"role": role, "sources": _effective_sources(sources), "limit": limit, "offset": offset},
+                    params={"role": role, "sources": _effective_sources(None), "limit": limit, "offset": offset},
                 )
             return await client.request_json("GET", "/sources")
 
@@ -868,7 +851,7 @@ def create_mcp_server(config: McpV2Config, client: PharmaRestApiClient) -> FastM
     def source_comparison_prompt(medicine_name_or_id: str) -> str:
         return (
             f"Compare source provenance for '{medicine_name_or_id}'.\n"
-            "1. Call `search_medicines` across sources (`['abdm', 'tata_1mg', 'hospital']`).\n"
+            f"1. Call `search_medicines` for '{medicine_query}'.\n"
             "2. Call `get_medicine_sources` and `get_nomenclature_mapping` to list crosswalk confidence and license status."
         )
 

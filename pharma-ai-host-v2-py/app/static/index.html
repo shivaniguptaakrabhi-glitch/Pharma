@@ -60,18 +60,6 @@
       <button class="new-chat-btn" id="newChatBtn">+ New Clinical Session</button>
 
       <div>
-        <div class="sidebar-section-title">Source Database Scope (Pick Any)</div>
-        <div class="source-pills" id="sourcePills">
-          <button class="pill active" type="button" data-all="true">All Entitled</button>
-          <button class="pill" type="button" data-src="abdm">abdm</button>
-          <button class="pill" type="button" data-src="tata_1mg">tata_1mg</button>
-          <button class="pill" type="button" data-src="hospital">hospital</button>
-          <button class="pill" type="button" data-src="abdm_live">abdm_live</button>
-        </div>
-        <input type="text" class="key-input" id="customSourcesInput" style="margin-top:8px;" placeholder="Custom sources (comma-separated)" />
-      </div>
-
-      <div>
         <div class="sidebar-section-title">Quick Clinical Prompts</div>
         <button class="sample-btn" data-prompt="Search for Paracetamol 650 mg Tablet and show its SNOMED SCTID and source provenance.">Search Paracetamol 650 + Provenance</button>
         <button class="sample-btn" data-prompt="Find in-stock hospital substitutes for Dolo 650 with unit price savings and safety warnings.">Find In-Stock Substitutes</button>
@@ -110,7 +98,6 @@
 
   <script>
     let sessionId = localStorage.getItem("pharma_v2_last_session_id") || null;
-    const selectedSources = new Set();
 
     const chatLog = document.getElementById("chatLog");
     const msgInput = document.getElementById("msgInput");
@@ -119,22 +106,7 @@
     const toolCountInfo = document.getElementById("toolCountInfo");
     const apiKeyWrap = document.getElementById("apiKeyWrap");
     const apiKeyInput = document.getElementById("apiKeyInput");
-    const customSourcesInput = document.getElementById("customSourcesInput");
     const threadList = document.getElementById("threadList");
-
-    function getActiveSourcesList() {
-      const custom = (customSourcesInput.value || "").split(",").map(s => s.trim()).filter(Boolean);
-      return Array.from(new Set([...selectedSources, ...custom]));
-    }
-
-    function syncSourcePills() {
-      const allBtn = document.querySelector('#sourcePills .pill[data-all="true"]');
-      const hasCustom = (customSourcesInput.value || "").trim().length > 0;
-      allBtn.classList.toggle("active", selectedSources.size === 0 && !hasCustom);
-      document.querySelectorAll("#sourcePills .pill[data-src]").forEach(b => {
-        b.classList.toggle("active", selectedSources.has(b.dataset.src));
-      });
-    }
 
     function headers() {
       const h = { "Content-Type": "application/json" };
@@ -170,20 +142,6 @@
         statusBadge.className = "status-badge bad";
       }
     }
-
-    document.getElementById("sourcePills").addEventListener("click", (e) => {
-      if (!e.target.classList.contains("pill")) return;
-      if (e.target.dataset.all === "true") {
-        selectedSources.clear();
-        customSourcesInput.value = "";
-      } else {
-        const src = e.target.dataset.src;
-        if (selectedSources.has(src)) selectedSources.delete(src);
-        else selectedSources.add(src);
-      }
-      syncSourcePills();
-    });
-    customSourcesInput.addEventListener("input", syncSourcePills);
 
     document.querySelectorAll(".sample-btn").forEach(btn => {
       btn.addEventListener("click", () => { msgInput.value = btn.dataset.prompt; msgInput.focus(); });
@@ -269,11 +227,10 @@
       appendMessage("user", text);
       sendBtn.disabled = true;
       try {
-        const sources = getActiveSourcesList();
         const resp = await fetch("/v1/chat", {
           method: "POST",
           headers: headers(),
-          body: JSON.stringify({ message: text, session_id: sessionId, sources, include_trace: true }),
+          body: JSON.stringify({ message: text, session_id: sessionId, include_trace: true }),
         });
         const data = await resp.json();
         if (!resp.ok) {

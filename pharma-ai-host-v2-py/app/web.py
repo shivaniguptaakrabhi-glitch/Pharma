@@ -21,7 +21,6 @@ from app.session_store import FixedWindowRateLimiter, SessionStore
 class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=4000, description="Clinical/pharmacy query")
     session_id: str | None = Field(default=None, max_length=128)
-    sources: list[str] = Field(default_factory=list, max_length=10, description="Optional source scopes: abdm, tata_1mg, hospital, abdm_live")
     include_trace: bool = Field(default=True)
 
 
@@ -153,7 +152,6 @@ def create_app(
             res = await agent.chat(
                 message=body.message,
                 session_id=body.session_id,
-                sources_hint=body.sources,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc

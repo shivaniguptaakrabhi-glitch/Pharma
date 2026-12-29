@@ -103,7 +103,7 @@ class MedicineIdentifierInput(BaseValidatorModel):
 
 class NomenclatureLookupInput(BaseValidatorModel):
     identifier: str
-    include_abdm_live: bool = False
+    include_abdm_live: bool | None = None
 
     @field_validator("identifier", mode="before")
     @classmethod

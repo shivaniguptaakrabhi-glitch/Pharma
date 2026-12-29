@@ -98,8 +98,8 @@ async def test_all_mcp_v2_tools_and_resources_end_to_end() -> None:
         # Governance tool must NOT be registered when MCP_ENABLE_GOVERNANCE_TOOLS=false
         assert "inspect_governance_records" not in tool_names
 
-        s = _decode_tool_result(await mcp.call_tool("search_medicines", {"q": "Dolo", "sources": ["abdm", "hospital"]}))
-        assert s["sources_filter"] == ["abdm", "hospital"]
+        s = _decode_tool_result(await mcp.call_tool("search_medicines", {"q": "Dolo"}))
+        assert s["sources_filter"] == ["all"]
         assert s["items"][0]["trust_summary"]["confidence_score"] >= 0.9
 
         ac = _decode_tool_result(await mcp.call_tool("autocomplete_medicines", {"q": "Dolo"}))
@@ -130,7 +130,7 @@ async def test_all_mcp_v2_tools_and_resources_end_to_end() -> None:
         comp = _decode_tool_result(
             await mcp.call_tool(
                 "search_by_composition",
-                {"ingredients": [{"identifier": "paracetamol", "strength_mg": 650}], "sources": ["abdm"]},
+                {"ingredients": [{"identifier": "paracetamol", "strength_mg": 650}]},
             )
         )
         assert len(comp["items"]) == 1

@@ -12,7 +12,7 @@ from app.mcp_bridge import McpToolBridge
 from app.session_store import SessionStore
 
 
-async def _run_cli(ask: str | None, show_trace: bool, sources: list[str] | None) -> int:
+async def _run_cli(ask: str | None, show_trace: bool) -> int:
     cfg = load_config()
     if not cfg.gemini_api_key:
         print("Error: GEMINI_API_KEY is not set in pharma-ai-host-v2-py/.env.", file=sys.stderr)
@@ -31,7 +31,7 @@ async def _run_cli(ask: str | None, show_trace: bool, sources: list[str] | None)
         )
 
         if ask:
-            res = await agent.chat(message=ask, session_id=session_id, sources_hint=sources)
+            res = await agent.chat(message=ask, session_id=session_id)
             if show_trace and res.tool_calls:
                 for t in res.tool_calls:
                     print(f"[tool] {t.tool}({t.arguments}) -> {t.duration_ms}ms err={t.is_error}", file=sys.stderr)
@@ -58,7 +58,7 @@ async def _run_cli(ask: str | None, show_trace: bool, sources: list[str] | None)
                 print("Session cleared.")
                 continue
 
-            res = await agent.chat(message=user_msg, session_id=session_id, sources_hint=sources)
+            res = await agent.chat(message=user_msg, session_id=session_id)
             if show_trace and res.tool_calls:
                 for t in res.tool_calls:
                     print(f"  [tool] {t.tool}({t.arguments}) -> {t.duration_ms}ms err={t.is_error}", file=sys.stderr)
@@ -73,10 +73,8 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Pharma Gold v2 Gemini + MCP CLI Host")
     parser.add_argument("--ask", type=str, default=None, help="Run a single query and exit")
     parser.add_argument("--trace", action="store_true", help="Print MCP tool traces to stderr")
-    parser.add_argument("--sources", type=str, default="", help="Optional comma-separated sources (e.g. abdm,hospital)")
     args = parser.parse_args(argv)
-    src_list = [s.strip() for s in args.sources.split(",") if s.strip()]
-    raise SystemExit(asyncio.run(_run_cli(args.ask, args.trace, src_list or None)))
+    raise SystemExit(asyncio.run(_run_cli(args.ask, args.trace)))
 
 
 if __name__ == "__main__":

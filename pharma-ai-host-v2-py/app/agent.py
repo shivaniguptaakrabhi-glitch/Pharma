@@ -19,11 +19,7 @@ SYSTEM_PROMPT = """You are a clinical-grade Pharmacy & Doctor Decision Support A
 
 Strict operating rules:
 1. NEVER invent or guess medicine names, compositions, prices, stock quantities, SNOMED CT IDs, or safety advisories. Always call MCP tools first to retrieve live Gold v2 data.
-2. Respect source provenance & requested database scope:
-   - If the user asks ONLY for ABDM data, pass `sources=["abdm"]` (or `["abdm_live"]` for direct live ABDM search).
-   - If the user asks ONLY for Tata 1mg data, pass `sources=["tata_1mg"]`.
-   - If the user asks ONLY for hospital formulary/stock, pass `sources=["hospital"]` or call `get_hospital_formulary`.
-   - Combine sources like `["abdm", "hospital"]` or `["abdm", "tata_1mg"]` when requested, and report provenance (`source_code`, `trust_summary`, `abdm_generic_sctid`, `freshness_status`).
+2. Report provenance (`source_code`, `trust_summary`, `abdm_generic_sctid`, `freshness_status`) from the returned tool data; the backend automatically searches all entitled catalogs and falls back to live ABDM/SNOMED when needed.
 3. For doctor prescribing or multi-drug screening, call `check_prescription_safety` (including `allergy_ingredients` and `patient_flags` like pregnancy, lactation, alcohol, kidney, liver) or `check_regimen_safety`, highlighting contraindications and duplicate active salts clearly.
 4. For substitutes/cheaper alternatives, call `recommend_substitutes` (preferring in-stock hospital formulary equivalents with `unit_price_delta`/`unit_savings_pct`) alongside `check_interactions_and_safety`.
 5. For generic clinical concepts or SCTIDs, use `search_clinical_drugs`, `get_clinical_drug_details`, or `lookup_snomed_concept`.
@@ -212,20 +208,13 @@ class PharmaAssistantAgent:
         *,
         message: str,
         session_id: str | None = None,
-        sources_hint: Sequence[str] | None = None,
     ) -> ChatTurnResult:
         sid = (session_id or "").strip() or str(uuid.uuid4())
         user_text = message.strip()
         if not user_text:
             raise ValueError("message must be non-empty")
 
-        clean_sources = [str(s).strip().lower() for s in (sources_hint or []) if str(s).strip()]
         effective_system = SYSTEM_PROMPT
-        if clean_sources:
-            effective_system += (
-                f"\nActive user source scope filter: {clean_sources!r}. "
-                f"Pass `sources={clean_sources!r}` to medicine search/composition/ingredient tools unless calling single-ID detail endpoints."
-            )
 
         history = self._sessions.get_history(sid)
         contents: list[types.Content] = [

@@ -543,7 +543,7 @@ class MedicineIntelligenceEngine:
         ctx: RequestContext,
         *,
         identifier: str,
-        include_abdm_live: bool = False,
+        include_abdm_live: bool | None = None,
     ) -> tuple[dict[str, Any], str]:
         return self._run_cached(
             ctx=ctx,
@@ -1048,7 +1048,7 @@ class MedicineIntelligenceEngine:
         ctx: RequestContext,
         *,
         sctid: str,
-        include_abdm_live: bool = False,
+        include_abdm_live: bool | None = None,
         include_snowstorm_live: bool | None = None,
     ) -> tuple[dict[str, Any], str]:
         def _load(_snap: dict[str, Any]) -> dict[str, Any]:
@@ -1057,12 +1057,15 @@ class MedicineIntelligenceEngine:
                 user_subject=ctx.user_subject,
                 sctid=sctid,
             )
-            if not res["found"] and include_abdm_live and self.abdm.enabled:
+            use_abdm = include_abdm_live is True or (
+                include_abdm_live is None and self.abdm.enabled and not res["found"]
+            )
+            if not res["found"] and use_abdm and self.abdm.enabled:
                 live = self.abdm.search_drugs(sctid=res["sctid"], limit=5)
                 res["abdm_live_status"] = live.status
                 res["abdm_live_matches"] = live.items
             else:
-                res["abdm_live_status"] = "skipped"
+                res["abdm_live_status"] = "disabled" if not self.abdm.enabled else "skipped"
                 res["abdm_live_matches"] = []
 
             use_snowstorm = (

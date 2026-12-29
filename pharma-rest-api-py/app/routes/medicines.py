@@ -357,7 +357,7 @@ def get_nomenclature_mapping(
     identifier: str,
     request: Request,
     response: Response,
-    include_abdm_live: bool = Query(default=False),
+    include_abdm_live: bool | None = Query(default=None),
     auth_ctx: AuthContext = Depends(require_auth("reader", "pharma:read")),
     service: PharmaRestService = Depends(get_service),
 ) -> dict[str, Any]:

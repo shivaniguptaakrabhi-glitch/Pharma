@@ -214,7 +214,7 @@ class RelationshipIntelligenceEngine:
         user_subject: str,
         snapshot: dict[str, Any],
         identifier: str,
-        include_abdm_live: bool = False,
+        include_abdm_live: bool | None = None,
     ) -> dict[str, Any]:
         """Resolve ABDM/SNOMED nomenclature links using crosswalk -> ingredient+strength+form matching -> ABDM live."""
         show_unverified = bool(snapshot.get("show_unverified_crosswalks", False))
@@ -274,7 +274,8 @@ class RelationshipIntelligenceEngine:
 
         abdm_live_candidates: list[dict[str, Any]] = []
         abdm_status = "not_needed"
-        if include_abdm_live and not crosswalks and not base_cd.get("abdm_generic_sctid") and not scored_candidates and base_name:
+        allow_abdm_live = include_abdm_live is True or (include_abdm_live is None and self._abdm.enabled)
+        if allow_abdm_live and not crosswalks and not base_cd.get("abdm_generic_sctid") and not scored_candidates and base_name:
             live = self._abdm.search_drugs(query=base_name, limit=5)
             abdm_status = live.status
             abdm_live_candidates = live.items

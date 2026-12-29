@@ -176,7 +176,7 @@ class IdentifierLookupInput(BaseValidatorModel):
 
 class SnomedLookupInput(BaseValidatorModel):
     sctid: str
-    include_abdm_live: bool = False
+    include_abdm_live: bool | None = None
     include_snowstorm_live: bool | None = None
 
     @field_validator("sctid", mode="before")
