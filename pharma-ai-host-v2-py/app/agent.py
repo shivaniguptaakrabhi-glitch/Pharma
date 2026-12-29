@@ -305,7 +305,13 @@ class PharmaAssistantAgent:
             for fc_id, fn_name, args, out_payload, is_err, dur in results:
                 if not is_err:
                     if (
-                        fn_name in {"search_medicines", "autocomplete_medicines", "search_clinical_drugs"}
+                        fn_name in {
+                            "search_medicines",
+                            "autocomplete_medicines",
+                            "search_clinical_drugs",
+                            "recommend_by_ingredient",
+                            "search_by_composition",
+                        }
                         and isinstance(out_payload, dict)
                         and isinstance(out_payload.get("items"), list)
                         and out_payload["items"]
