@@ -46,7 +46,7 @@ class _FakeGeminiClient:
             fc = SimpleNamespace(
                 id="call-1",
                 name="search_medicines",
-                args={"q": "Dolo"},
+                args={"q": "Dolo", "sources": ["abdm", "hospital"]},
             )
             return SimpleNamespace(
                 text=None,
@@ -178,7 +178,7 @@ def test_full_stack_host_stdio_mcp_to_rest_api() -> None:
             # 3. Full round-trip: Web /v1/chat -> FakeGemini -> Real Stdio MCP v2 -> JWT -> Ephemeral REST API
             r_chat = client.post(
                 "/v1/chat",
-                json={"message": "Find Dolo 650 from ABDM and Hospital"},
+                json={"message": "Find Dolo 650 from ABDM and Hospital", "sources": ["abdm", "hospital"]},
                 headers=hdrs,
             )
             assert r_chat.status_code == 200, r_chat.text
@@ -186,6 +186,7 @@ def test_full_stack_host_stdio_mcp_to_rest_api() -> None:
             assert "372665008123456789" in body["reply"]
             assert body["tool_calls"][0]["tool"] == "search_medicines"
             assert body["tool_calls"][0]["is_error"] is False
+            assert "['abdm', 'hospital']" in fake_gemini.seen_system_instructions[0]
 
             # 4. Session memory & clear
             sid = body["session_id"]
@@ -270,14 +271,14 @@ def test_host_streamable_http_bridge_with_jwt_and_tool_call() -> None:
             await bridge.connect()
             try:
                 assert bridge.is_connected is True
-                payload, is_err = await bridge.call_tool("search_medicines", {"q": "Dolo"})
+                payload, is_err = await bridge.call_tool("search_medicines", {"q": "Dolo", "sources": ["abdm"]})
                 assert is_err is False
                 return payload
             finally:
                 await bridge.close()
 
         res = asyncio.run(_exercise())
-        assert res["sources_filter"] == ["all"]
+        assert res["sources_filter"] == ["abdm"]
         assert res["items"][0]["abdm_generic_sctid"] == "372665008123456789"
     finally:
         mcp_srv.should_exit = True
