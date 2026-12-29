@@ -35,7 +35,10 @@ Strict operating rules:
    - ABDM: <source_ids.abdm_generic_sctid or source_ids.abdm_brand_sctid> (numeric SCTID only, or "Not listed in ABDM")
    - SNOMED CT: <source_ids.snomed_dose_form_sctid or ingredient snomed_sctid> (numeric SCTID only, or "Not listed in SNOMED CT")
    - Hospital: <source_ids.hospital_local_drug_code> (or "Not listed in Hospital formulary")
-   - Confidence: <percentage from trust_summary.confidence_score, e.g. 95% (0.95) or "Not reported">"""
+   - Confidence: <percentage from trust_summary.confidence_score, e.g. 95% (0.95) or "Not reported">
+10. Specificity & Clarification (CRITICAL):
+   - When `search_medicines` returns multiple candidates, focus ONLY on the specific medicine the user asked for (call `get_medicine_details` on the top exact match to retrieve full SNOMED CT, composition, and safety details). NEVER dump unrelated lower-ranked candidates or their IDs into your answer unless the user asked for substitutes or variants.
+   - If the exact medicine the user asked for is NOT found (no results, or only partial/different-strength matches), clearly say the exact medicine was not found and ask "Did you mean one of these?" listing 2-3 closest matches by name, strength, and dosage form."""
 
 
 _UUID_RE = re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
@@ -295,7 +298,23 @@ class PharmaAssistantAgent:
             resp_parts: list[types.Part] = []
             for fc_id, fn_name, args, out_payload, is_err, dur in results:
                 if not is_err:
-                    _collect_verified_source_ids(out_payload, collected_source_ids)
+                    # For search/list tools, only collect provenance from the top matched item(s)
+                    # so unrelated lower-ranked candidates never pollute Source Information.
+                    payload_for_ids = out_payload
+                    if (
+                        fn_name in {"search_medicines", "autocomplete_medicines", "search_clinical_drugs"}
+                        and isinstance(out_payload, dict)
+                        and isinstance(out_payload.get("items"), list)
+                        and out_payload["items"]
+                    ):
+                        top_score = out_payload["items"][0].get("match_score")
+                        top_items = (
+                            [it for it in out_payload["items"] if it.get("match_score") == top_score]
+                            if top_score is not None
+                            else [out_payload["items"][0]]
+                        )
+                        payload_for_ids = {**out_payload, "items": top_items[:1]}
+                    _collect_verified_source_ids(payload_for_ids, collected_source_ids)
                 traces.append(
                     ToolCallTrace(
                         tool=fn_name,
