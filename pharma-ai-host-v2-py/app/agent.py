@@ -341,6 +341,7 @@ class PharmaAssistantAgent:
                 final_reply = _extract_text(synth)
 
         reply_lower = final_reply.lower()
+        chosen_pres_ids: list[str] = []
         for sp in deferred_search_payloads:
             items = sp.get("items") or []
             matched = [
@@ -352,7 +353,29 @@ class PharmaAssistantAgent:
                 )
             ]
             chosen = matched if matched else items[:1]
+            for it in chosen:
+                pid = str(it.get("presentation_id") or "").strip()
+                if pid and pid not in chosen_pres_ids:
+                    chosen_pres_ids.append(pid)
             _collect_verified_source_ids({**sp, "items": chosen}, collected_source_ids)
+
+        if traces and not collected_source_ids["snomed"] and chosen_pres_ids:
+            already_detailed = {
+                str(t.arguments.get("identifier") or "").strip()
+                for t in traces
+                if t.tool == "get_medicine_details" and not t.is_error
+            }
+            to_fetch = [pid for pid in chosen_pres_ids[:3] if pid not in already_detailed]
+            if to_fetch:
+                det_results = await asyncio.gather(
+                    *(self._bridge.call_tool("get_medicine_details", {"identifier": pid}) for pid in to_fetch),
+                    return_exceptions=True,
+                )
+                for res in det_results:
+                    if isinstance(res, tuple) and len(res) == 2:
+                        det_payload, det_err = res
+                        if not det_err and isinstance(det_payload, dict):
+                            _collect_verified_source_ids(det_payload, collected_source_ids)
 
         final_reply = _enforce_grounding_and_provenance(final_reply, collected_source_ids, traces)
         self._sessions.append_turn(
