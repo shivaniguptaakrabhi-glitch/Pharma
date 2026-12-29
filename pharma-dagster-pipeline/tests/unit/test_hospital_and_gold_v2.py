@@ -147,6 +147,35 @@ def test_hospital_loader_uses_dlt_pipeline(tmp_path: Path, monkeypatch: pytest.M
     fake_run_result.raise_on_failed_jobs.assert_called_once()
 
 
+def test_abdm_normalize_extracts_single_and_combo_strengths() -> None:
+    from decimal import Decimal
+    from silver.normalization.abdm_normalize import normalize_clinical_drug
+
+    drug1, ings1, _ = normalize_clinical_drug(
+        {"id": "370151002", "name": "Acetaminophen 650 mg oral tablet"},
+        substance_names=["Acetaminophen"],
+        substance_ids=[387517004],
+        route_ids=[26643006],
+    )
+    assert drug1["salt_composition_display"] == "Acetaminophen (650 mg)"
+    assert ings1[0]["strength_raw"] == "650 mg"
+    assert ings1[0]["strength_value"] == Decimal("650")
+    assert ings1[0]["strength_unit"] == "mg"
+    assert ings1[0]["strength_mg"] == Decimal("650")
+
+    drug2, ings2, _ = normalize_clinical_drug(
+        {"id": "5891000189107", "name": "Acetaminophen 125 mg/5 mL and Mefenamic acid 50 mg/5 mL oral syrup"},
+        substance_names=["Acetaminophen", "Mefenamic acid"],
+        substance_ids=[387517004, 387185008],
+        route_ids=[26643006],
+    )
+    assert drug2["salt_composition_display"] == "Acetaminophen (125 mg/5 mL) + Mefenamic acid (50 mg/5 mL)"
+    assert ings2[0]["strength_value"] == Decimal("125")
+    assert ings2[0]["denominator_value"] == Decimal("5")
+    assert ings2[1]["strength_value"] == Decimal("50")
+    assert ings2[1]["strength_mg"] is None
+
+
 def test_abdm_dlt_builds_10_dlt_resources() -> None:
     from silver.dlt.abdm_dlt import _make_abdm_resources
 

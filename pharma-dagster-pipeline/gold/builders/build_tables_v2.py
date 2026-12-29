@@ -24,6 +24,7 @@ import psycopg
 from psycopg import sql
 
 from gold.ops.migrate import apply_migrations
+from silver.normalization.abdm_normalize import parse_abdm_multi_ingredient_strengths
 
 load_dotenv()
 logger = logging.getLogger(__name__)
@@ -600,17 +601,109 @@ def _load_abdm(target_conn: psycopg.Connection, abdm_dsn: str) -> dict[str, Any]
     return maps
 
 
+def _resolve_snomed_substance_aliases(
+    target_conn: psycopg.Connection,
+    unmatched_names: list[str],
+    abdm_ing_by_sctid: dict[int, str],
+) -> dict[str, int]:
+    """Exact-only Snowstorm SNOMED CT substance lookup (cached in gold.entity_aliases)."""
+    resolved: dict[str, int] = {}
+    if not unmatched_names or not abdm_ing_by_sctid:
+        return resolved
+    # 1. Load cached entity_aliases already linked to ABDM substances
+    with target_conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT LOWER(ea.alias_text), i.snomed_sctid
+            FROM gold.entity_aliases ea
+            JOIN gold.ingredients i ON i.ingredient_id = ea.ingredient_id
+            WHERE ea.alias_type = 'snomed_substance_synonym'
+              AND i.snomed_sctid IS NOT NULL
+            """
+        )
+        for alias_l, sctid in cur.fetchall():
+            if alias_l and int(sctid) in abdm_ing_by_sctid:
+                resolved[alias_l] = int(sctid)
+
+    still_missing = sorted({n.strip() for n in unmatched_names if n and n.strip().lower() not in resolved})
+    if not still_missing or os.getenv("SNOWSTORM_ENABLED", "").strip().lower() not in {"1", "true", "yes"}:
+        return resolved
+
+    try:
+        from pharma_core.context import load_core_config
+        from pharma_core.snowstorm_client import SnowstormClient
+    except ImportError:
+        return resolved
+
+    cfg = load_core_config(os.environ)
+    if not cfg.snowstorm_enabled:
+        return resolved
+
+    client = SnowstormClient(cfg)
+    alias_rows: list[tuple[str, str, str, int]] = []
+    try:
+        for term in still_missing:
+            try:
+                res = client.search_concepts(term, semantic_tag="substance", limit=5)
+            except Exception:
+                continue
+            items = [it for it in (res.get("items") or []) if it.get("active", True)]
+            # Strict accuracy gate: accept ONLY if an active substance's SCTID exists in ABDM
+            # and matches deterministically (single active candidate or exact FSN/PT match).
+            term_l = term.lower()
+            exact_hits = [
+                it for it in items
+                if str(it.get("conceptId") or "").isdigit()
+                and int(it["conceptId"]) in abdm_ing_by_sctid
+                and (
+                    (it.get("pt") or "").strip().lower() == term_l
+                    or (it.get("fsn") or "").split("(")[0].strip().lower() == term_l
+                    or len(items) == 1
+                )
+            ]
+            if len(exact_hits) == 1:
+                sctid = int(exact_hits[0]["conceptId"])
+                resolved[term_l] = sctid
+                ing_uid = abdm_ing_by_sctid[sctid]
+                ea_uid = str(uuid.uuid5(_NS, f"ea:snomed_syn:{term_l}:{sctid}"))
+                alias_rows.append((ea_uid, ing_uid, term_l, sctid))
+    finally:
+        client.close()
+
+    if alias_rows:
+        with target_conn.cursor() as cur:
+            _executemany_batched(
+                cur,
+                """
+                INSERT INTO gold.entity_aliases (
+                    alias_id, entity_scope, ingredient_id, alias_text, alias_type, source_id, confidence_score
+                )
+                VALUES (%s, 'ingredient', %s, %s, 'snomed_substance_synonym', %s, 1.0000)
+                ON CONFLICT DO NOTHING
+                """,
+                [(ea_uid, ing_uid, term_l, SOURCE_ABDM_ID) for ea_uid, ing_uid, term_l, _ in alias_rows],
+                "onemg.snomed_substance_aliases",
+            )
+        target_conn.commit()
+    return resolved
+
+
 def _match_abdm_clinical_drug(
     abdm_cd_index: dict[tuple[str, ...], list[tuple[str, int, str, str, str, list[tuple[float, str]]]]],
     dedup_ings: list[tuple[Any, ...]],
     dosage_form: str | None,
     med_name: str | None,
+    *,
+    sctid_key: tuple[int, ...] | None = None,
+    abdm_cd_sctid_index: dict[tuple[int, ...], list[tuple[str, int, str, str, str, list[tuple[float, str]]]]] | None = None,
 ) -> tuple[str, int] | None:
     """Deterministically match a Tata 1mg medicine to an ABDM clinical_drug using Canonical Identity Rules."""
     if not dedup_ings:
         return None
-    base_key = tuple(sorted(_base_substance(item[2]) for item in dedup_ings))
-    candidates = abdm_cd_index.get(base_key)
+    candidates = abdm_cd_sctid_index.get(sctid_key) if (sctid_key and abdm_cd_sctid_index) else None
+    if not candidates:
+        base_key = tuple(sorted(_base_substance(item[2]) for item in dedup_ings))
+        candidates = abdm_cd_index.get(base_key)
     if not candidates:
         return None
 
@@ -743,6 +836,17 @@ def _load_onemg(target_conn: psycopg.Connection, onemg_dsn: str, abdm_maps: dict
         cd_by_med: dict[str, str] = {}
         pres_by_med: dict[str, str] = {}
 
+        abdm_cd_sctid_index = abdm_maps.get("abdm_cd_sctid_index", {})
+        ing_sctid_by_name = abdm_maps.get("ing_sctid_by_name", {})
+        abdm_ing_by_sctid = abdm_maps.get("ing_by_sctid", {})
+        unmatched_ing_names = [
+            item[2]
+            for items in ing_by_med.values()
+            for item in items
+            if item[2] and _base_substance(item[2]) not in ing_sctid_by_name and item[2].strip().lower() not in ing_sctid_by_name
+        ]
+        snomed_alias_sctids = _resolve_snomed_substance_aliases(target_conn, unmatched_ing_names, abdm_ing_by_sctid)
+
         for (
             med_id, med_name, gen_name, brand_name, dosage_form, salt_comp, rx_req,
             t_class, pack_qty, pack_unit, pack_type, mrp, curr, ppu, avail,
@@ -767,7 +871,23 @@ def _load_onemg(target_conn: psycopg.Connection, onemg_dsn: str, abdm_maps: dict
                 seen_i.add(item[0])
                 dedup_ings.append(item)
 
-            matched_abdm = _match_abdm_clinical_drug(abdm_cd_index, dedup_ings, dosage_form, med_name)
+            sctid_list: list[int] = []
+            for item in dedup_ings:
+                iname_l = (item[2] or "").strip().lower()
+                ibase = _base_substance(item[2])
+                sc = snomed_alias_sctids.get(iname_l) or ing_sctid_by_name.get(iname_l) or ing_sctid_by_name.get(ibase)
+                if sc is not None:
+                    sctid_list.append(sc)
+            sctid_key = tuple(sorted(sctid_list)) if len(sctid_list) == len(dedup_ings) and dedup_ings else None
+
+            matched_abdm = _match_abdm_clinical_drug(
+                abdm_cd_index,
+                dedup_ings,
+                dosage_form,
+                med_name,
+                sctid_key=sctid_key,
+                abdm_cd_sctid_index=abdm_cd_sctid_index,
+            )
             if matched_abdm is not None:
                 cd_u = matched_abdm[0]
                 linked_abdm_count += 1
@@ -1062,6 +1182,9 @@ def _load_abdm_from_silver(target_conn: psycopg.Connection, silver_abdm_schema: 
         "party_by_slug": {},
         "ingredient_by_slug": {},
         "abdm_cd_index": defaultdict(list),
+        "abdm_cd_sctid_index": defaultdict(list),
+        "ing_sctid_by_name": {},
+        "ing_by_sctid": {},
         "cd_by_sctid": {},
     }
     if not _table_exists(target_conn, silver_abdm_schema, "abdm_clinical_drugs"):
@@ -1179,6 +1302,11 @@ def _load_abdm_from_silver(target_conn: psycopg.Connection, silver_abdm_schema: 
                 slug = slug_val or _slug(clean_name, f"substance-{sc}")
                 ing_by_sctid[sc] = uid
                 ing_name_by_sctid[sc] = clean_name
+                maps["ing_by_sctid"][sc] = uid
+                maps["ing_sctid_by_name"][clean_name.lower()] = sc
+                base_n = _base_substance(clean_name)
+                if base_n:
+                    maps["ing_sctid_by_name"].setdefault(base_n, sc)
                 maps["ingredient_by_slug"].setdefault(slug, uid)
                 ing_rows.append((uid, sc, clean_name, slug, "India Edition", "snapshot", True, cas, unii, mf, mw, smiles, inchi, iupac, desc, tox, SOURCE_ABDM_ID, BATCH_ABDM_ID))
             _executemany_batched(
@@ -1200,24 +1328,30 @@ def _load_abdm_from_silver(target_conn: psycopg.Connection, silver_abdm_schema: 
         if _table_exists(target_conn, silver_abdm_schema, "abdm_clinical_drug_ingredients"):
             src.execute(
                 sql.SQL(
-                    "SELECT abdm_generic_sctid, substance_sctid, ingredient_order, ingredient_name "
+                    "SELECT abdm_generic_sctid, substance_sctid, ingredient_order, ingredient_name, "
+                    "strength_raw, strength_value, strength_unit, strength_mg, denominator_value, denominator_unit "
                     "FROM {s}.abdm_clinical_drug_ingredients ORDER BY abdm_generic_sctid, ingredient_order"
                 ).format(s=s_id)
             )
-            for gsctid, sub_sctid, _ord_i, iname in src.fetchall():
-                gs_by_generic[int(gsctid)].append((int(sub_sctid), iname or ing_name_by_sctid.get(int(sub_sctid), f"Substance {sub_sctid}")))
+            for gsctid, sub_sctid, _ord_i, iname, s_raw, s_val, s_unit, s_mg, d_val, d_unit in src.fetchall():
+                gs_by_generic[int(gsctid)].append((
+                    int(sub_sctid),
+                    iname or ing_name_by_sctid.get(int(sub_sctid), f"Substance {sub_sctid}"),
+                    s_raw, s_val, s_unit, s_mg, d_val, d_unit,
+                ))
 
         src.execute(
             sql.SQL(
-                "SELECT abdm_generic_sctid, canonical_name, dose_form_sctid, ingredient_count, "
-                "therapeutic_role, indication, contraindication, abdm_classification, regulatory_source "
+                "SELECT abdm_generic_sctid, canonical_name, dose_form_sctid, salt_composition_display, "
+                "ingredient_count, therapeutic_role, indication, contraindication, abdm_classification, regulatory_source "
                 "FROM {s}.abdm_clinical_drugs"
             ).format(s=s_id)
         )
         cd_rows = []
         smr_rows = []
         cw_rows = []
-        for gsctid, cname, df_sctid, ing_cnt, trole, ind, contra, cls_txt, reg_src in src.fetchall():
+        parsed_cd_strengths: dict[int, list[dict[str, Any]]] = {}
+        for gsctid, cname, df_sctid, salt_disp, ing_cnt, trole, ind, contra, cls_txt, reg_src in src.fetchall():
             gs = int(gsctid)
             uid = str(uuid.uuid5(_NS, f"abdm:generic:{gs}"))
             cd_by_sctid[gs] = uid
@@ -1225,24 +1359,38 @@ def _load_abdm_from_silver(target_conn: psycopg.Connection, silver_abdm_schema: 
             clean_name = (cname or f"Generic {gs}").strip()
             df_uuid = df_by_sctid.get(int(df_sctid)) if df_sctid else None
             df_name = df_name_by_sctid.get(int(df_sctid), "") if df_sctid else ""
-            sub_pairs = gs_by_generic.get(gs, [])
-            base_key = tuple(sorted(_base_substance(iname) for _sid, iname in sub_pairs if _base_substance(iname)))
+            sub_items = gs_by_generic.get(gs, [])
+            inames = [item[1] for item in sub_items]
+            fallback_strengths = parse_abdm_multi_ingredient_strengths(clean_name, inames) if sub_items else []
+            parsed_cd_strengths[gs] = fallback_strengths
+            cd_entry = (
+                uid,
+                gs,
+                clean_name,
+                _form_family(df_name or clean_name),
+                _release_tag(f"{df_name} {clean_name}"),
+                _extract_abdm_strengths(clean_name),
+            )
+            base_key = tuple(sorted(_base_substance(iname) for iname in inames if _base_substance(iname)))
             if base_key:
-                maps["abdm_cd_index"][base_key].append(
-                    (
-                        uid,
-                        gs,
-                        clean_name,
-                        _form_family(df_name or clean_name),
-                        _release_tag(f"{df_name} {clean_name}"),
-                        _extract_abdm_strengths(clean_name),
-                    )
-                )
+                maps["abdm_cd_index"][base_key].append(cd_entry)
+            sctid_key = tuple(sorted(item[0] for item in sub_items))
+            if sctid_key:
+                maps["abdm_cd_sctid_index"][sctid_key].append(cd_entry)
+
+            resolved_salt = (salt_disp or "").strip() or None
+            if not resolved_salt and sub_items:
+                parts = []
+                for idx_i, item in enumerate(sub_items):
+                    sr = item[2] or (fallback_strengths[idx_i].get("strength_raw") if idx_i < len(fallback_strengths) else None)
+                    parts.append(f"{item[1]} ({sr})" if sr else item[1])
+                resolved_salt = " + ".join(parts) or None
+
             raw_hash = _sha256_row({"id": gs, "name": clean_name, "dose_form_id": df_sctid})
             cd_rows.append(
                 (
-                    uid, gs, clean_name, "India Edition", "snapshot", True,
-                    int(ing_cnt or len(sub_pairs)), df_uuid, trole, ind, contra, cls_txt, reg_src,
+                    uid, gs, clean_name, resolved_salt, "India Edition", "snapshot", True,
+                    int(ing_cnt or len(sub_items)), df_uuid, trole, ind, contra, cls_txt, reg_src,
                     SOURCE_ABDM_ID, BATCH_ABDM_ID,
                 )
             )
@@ -1255,14 +1403,15 @@ def _load_abdm_from_silver(target_conn: psycopg.Connection, silver_abdm_schema: 
             dst,
             """
             INSERT INTO gold.clinical_drugs (
-                clinical_drug_id, abdm_generic_sctid, canonical_name,
+                clinical_drug_id, abdm_generic_sctid, canonical_name, salt_composition_display,
                 snomed_edition, snomed_release_version, snomed_is_active,
                 ingredient_count, dose_form_id, therapeutic_role, indication,
                 contraindication, abdm_classification, regulatory_source,
                 source_id, batch_id
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-            ON CONFLICT (abdm_generic_sctid) DO NOTHING
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (abdm_generic_sctid) DO UPDATE SET
+                salt_composition_display = COALESCE(EXCLUDED.salt_composition_display, gold.clinical_drugs.salt_composition_display)
             """,
             cd_rows,
             "silver_abdm.clinical_drugs",
@@ -1314,17 +1463,43 @@ def _load_abdm_from_silver(target_conn: psycopg.Connection, silver_abdm_schema: 
             cd_u = cd_by_sctid.get(gs)
             if not cd_u:
                 continue
-            for order_i, (ss, iname) in enumerate(pairs, 1):
+            fb_list = parsed_cd_strengths.get(gs, [])
+            for order_i, item in enumerate(pairs, 1):
+                ss, iname, s_raw, s_val, s_unit, s_mg, d_val, d_unit = item
+                fb = fb_list[order_i - 1] if (order_i - 1) < len(fb_list) else {}
+                use_raw = s_raw or fb.get("strength_raw")
+                use_val = s_val if s_val is not None else fb.get("strength_value")
+                use_unit = s_unit or fb.get("strength_unit")
+                use_mg = s_mg if s_mg is not None else fb.get("strength_mg")
+                use_d_val = d_val if d_val is not None else fb.get("denominator_value")
+                use_d_unit = d_unit or fb.get("denominator_unit")
+                n_val, n_unit, calc_mg = _norm_unit(use_val, use_unit)
+                final_mg = float(use_mg) if use_mg is not None else calc_mg
                 if ss in ing_by_sctid:
-                    cdi_rows.append((cd_u, ing_by_sctid[ss], order_i, iname, SOURCE_ABDM_ID, BATCH_ABDM_ID))
+                    cdi_rows.append((
+                        cd_u, ing_by_sctid[ss], order_i, iname,
+                        use_raw, use_val, use_unit, final_mg, n_val, n_unit, use_d_val, use_d_unit,
+                        SOURCE_ABDM_ID, BATCH_ABDM_ID,
+                    ))
         _executemany_batched(
             dst,
             """
             INSERT INTO gold.clinical_drug_ingredients (
-                clinical_drug_id, ingredient_id, ingredient_order, ingredient_name, source_id, batch_id
+                clinical_drug_id, ingredient_id, ingredient_order, ingredient_name,
+                strength_raw, strength_value, strength_unit, strength_mg,
+                normalized_value, normalized_unit, denominator_value, denominator_unit,
+                source_id, batch_id
             )
-            VALUES (%s, %s, %s, %s, %s, %s)
-            ON CONFLICT (clinical_drug_id, ingredient_id) DO NOTHING
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (clinical_drug_id, ingredient_id) DO UPDATE SET
+                strength_raw = COALESCE(EXCLUDED.strength_raw, gold.clinical_drug_ingredients.strength_raw),
+                strength_value = COALESCE(EXCLUDED.strength_value, gold.clinical_drug_ingredients.strength_value),
+                strength_unit = COALESCE(EXCLUDED.strength_unit, gold.clinical_drug_ingredients.strength_unit),
+                strength_mg = COALESCE(EXCLUDED.strength_mg, gold.clinical_drug_ingredients.strength_mg),
+                normalized_value = COALESCE(EXCLUDED.normalized_value, gold.clinical_drug_ingredients.normalized_value),
+                normalized_unit = COALESCE(EXCLUDED.normalized_unit, gold.clinical_drug_ingredients.normalized_unit),
+                denominator_value = COALESCE(EXCLUDED.denominator_value, gold.clinical_drug_ingredients.denominator_value),
+                denominator_unit = COALESCE(EXCLUDED.denominator_unit, gold.clinical_drug_ingredients.denominator_unit)
             """,
             cdi_rows,
             "silver_abdm.clinical_drug_ingredients",

@@ -70,14 +70,7 @@ def sha256_text(text: str | None) -> str | None:
     return hashlib.sha256(cleaned.lower().encode("utf-8")).hexdigest()
 
 
-def parse_abdm_ingredient_strength(generic_name: str | None) -> dict[str, Any]:
-    """Extract strength fields from an ABDM generic name when single-strength is unambiguous."""
-    if not generic_name:
-        return {}
-    matches = list(_STRENGTH_TOKEN_RE.finditer(generic_name))
-    if len(matches) != 1:
-        return {}
-    m = matches[0]
+def _build_strength_dict(m: re.Match[str]) -> dict[str, Any]:
     raw_str = m.group(0).strip()
     num_str = m.group(1).replace(",", "")
     unit_raw = m.group(2).strip()
@@ -103,6 +96,55 @@ def parse_abdm_ingredient_strength(generic_name: str | None) -> dict[str, Any]:
         "denominator_value": denom_val,
         "denominator_unit": denom_unit,
     }
+
+
+def parse_abdm_ingredient_strength(generic_name: str | None) -> dict[str, Any]:
+    """Extract strength fields from an ABDM generic name when single-strength is unambiguous."""
+    if not generic_name:
+        return {}
+    matches = list(_STRENGTH_TOKEN_RE.finditer(generic_name))
+    if len(matches) != 1:
+        return {}
+    return _build_strength_dict(matches[0])
+
+
+def parse_abdm_multi_ingredient_strengths(
+    generic_name: str | None,
+    ingredient_names: list[str],
+) -> list[dict[str, Any]]:
+    """Extract per-ingredient strengths only when each ingredient->strength pairing is unambiguous."""
+    if not generic_name or not ingredient_names:
+        return [{} for _ in ingredient_names]
+    if len(ingredient_names) == 1:
+        return [parse_abdm_ingredient_strength(generic_name)]
+
+    matches = list(_STRENGTH_TOKEN_RE.finditer(generic_name))
+    if len(matches) != len(ingredient_names):
+        return [{} for _ in ingredient_names]
+
+    # Match each ingredient's position in canonical_name to the nearest following strength token
+    lower_name = generic_name.lower()
+    ing_positions: list[tuple[int, int]] = []
+    for idx, iname in enumerate(ingredient_names):
+        pos = lower_name.find(iname.lower())
+        if pos < 0:
+            # Try first word of salt (e.g. "Mefenamic" for "Mefenamic acid")
+            first_word = iname.lower().split()[0] if iname else ""
+            pos = lower_name.find(first_word) if len(first_word) >= 4 else -1
+        if pos < 0:
+            return [{} for _ in ingredient_names]
+        ing_positions.append((pos, idx))
+
+    ing_positions.sort()
+    out: list[dict[str, Any]] = [{} for _ in ingredient_names]
+    for k, (pos, orig_idx) in enumerate(ing_positions):
+        m = matches[k]
+        next_pos = ing_positions[k + 1][0] if k + 1 < len(ing_positions) else len(generic_name)
+        # Strength token must lie strictly between this ingredient and the next ingredient
+        if not (pos < m.start() < next_pos):
+            return [{} for _ in ingredient_names]
+        out[orig_idx] = _build_strength_dict(m)
+    return out
 
 
 def normalize_substance(row: dict[str, Any]) -> dict[str, Any]:
@@ -176,21 +218,26 @@ def normalize_clinical_drug(
             seen_subs.add(sid)
             dedup_pairs.append((sid, sname))
 
-    strength_info = parse_abdm_ingredient_strength(name) if len(dedup_pairs) == 1 else {}
+    strength_list = parse_abdm_multi_ingredient_strengths(name, [sname for _, sname in dedup_pairs])
     ingredients = [
         {
             "abdm_generic_sctid": sctid,
             "substance_sctid": sid,
             "ingredient_order": idx,
             "ingredient_name": sname,
-            "strength_raw": strength_info.get("strength_raw"),
-            "strength_value": strength_info.get("strength_value"),
-            "strength_unit": strength_info.get("strength_unit"),
-            "strength_mg": strength_info.get("strength_mg"),
-            "denominator_value": strength_info.get("denominator_value"),
-            "denominator_unit": strength_info.get("denominator_unit"),
+            "strength_raw": s_info.get("strength_raw"),
+            "strength_value": s_info.get("strength_value"),
+            "strength_unit": s_info.get("strength_unit"),
+            "strength_mg": s_info.get("strength_mg"),
+            "denominator_value": s_info.get("denominator_value"),
+            "denominator_unit": s_info.get("denominator_unit"),
         }
-        for idx, (sid, sname) in enumerate(dedup_pairs, 1)
+        for idx, ((sid, sname), s_info) in enumerate(zip(dedup_pairs, strength_list), 1)
+    ]
+
+    salt_parts = [
+        f"{ing['ingredient_name']} ({ing['strength_raw']})" if ing.get("strength_raw") else ing["ingredient_name"]
+        for ing in ingredients
     ]
 
     drug = {
@@ -198,7 +245,7 @@ def normalize_clinical_drug(
         "canonical_name": name,
         "dose_form_sctid": int(row["dose_form_id"]) if row.get("dose_form_id") is not None else None,
         "release_characteristic": extract_release_characteristic(name),
-        "salt_composition_display": " + ".join(sname for _, sname in dedup_pairs) or None,
+        "salt_composition_display": " + ".join(salt_parts) or None,
         "ingredient_count": len(ingredients),
         "therapeutic_role": norm_text(row.get("therapeutic_role")),
         "indication": norm_text(row.get("indication")),
