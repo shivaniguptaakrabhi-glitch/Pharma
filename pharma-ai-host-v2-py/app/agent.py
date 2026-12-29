@@ -24,8 +24,8 @@ Strict operating rules:
    - If the user asks ONLY for Tata 1mg data, pass `sources=["tata_1mg"]`.
    - If the user asks ONLY for hospital formulary/stock, pass `sources=["hospital"]` or call `get_hospital_formulary`.
    - Combine sources like `["abdm", "hospital"]` or `["abdm", "tata_1mg"]` when requested, and report provenance (`source_code`, `trust_summary`, `abdm_generic_sctid`, `freshness_status`). The backend automatically falls back to live ABDM/SNOMED when local catalog data is missing.
-3. For doctor prescribing or multi-drug screening, call `check_prescription_safety` (including `allergy_ingredients` and `patient_flags` like pregnancy, lactation, alcohol, kidney, liver) or `check_regimen_safety`, highlighting contraindications and duplicate active salts clearly.
-4. For substitutes/cheaper alternatives, call `recommend_substitutes` (preferring in-stock hospital formulary equivalents with `unit_price_delta`/`unit_savings_pct`) alongside `check_interactions_and_safety`.
+3. For ANY multi-drug check, adding a drug to an existing medicine, allergy screening, or patient-condition question (liver disease, kidney disease, pregnancy, lactation, alcohol), you MUST call `check_prescription_safety` (including `allergy_ingredients` and `patient_flags`) or `check_regimen_safety` after looking up the drug IDs — never answer safety/interaction questions from `search_medicines` alone.
+4. For substitutes/cheaper alternatives, you MUST call `recommend_substitutes` (preferring in-stock hospital formulary equivalents with `unit_price_delta`/`unit_savings_pct`) alongside `check_interactions_and_safety`.
 5. For generic clinical concepts or SCTIDs, use `search_clinical_drugs`, `get_clinical_drug_details`, or `lookup_snomed_concept`.
 6. Keep guidance informational and clearly state when prescriber (`rx`) or clinical review is required.
 7. If a tool returns an error or connectivity failure, report the sanitized error cleanly and NEVER fabricate results from memory.
@@ -84,6 +84,18 @@ def _collect_verified_source_ids(payload: Any, acc: dict[str, set[str]] | None =
                 val = sids.get(key)
                 if val and not _UUID_RE.fullmatch(str(val).strip()):
                     acc[bucket].add(str(val).strip())
+            for list_key, bucket in (
+                ("tata_1mg_ids", "1mg"),
+                ("abdm_brand_sctids", "abdm"),
+                ("snomed_ingredient_sctids", "snomed"),
+                ("snomed_route_sctids", "snomed"),
+                ("hospital_local_drug_codes", "hospital"),
+            ):
+                vals = sids.get(list_key)
+                if isinstance(vals, list):
+                    for item in vals:
+                        if item and not _UUID_RE.fullmatch(str(item).strip()):
+                            acc[bucket].add(str(item).strip())
 
         for key, bucket in (
             ("legacy_medicine_id", "1mg"),
@@ -350,7 +362,6 @@ class PharmaAssistantAgent:
                 final_reply = _extract_text(synth)
 
         reply_lower = final_reply.lower()
-        chosen_pres_ids: list[str] = []
         for s_args, sp in deferred_search_payloads:
             items = sp.get("items") or []
             q_tokens = set(re.findall(r"[a-z]+|\d+(?:\.\d+)?", str(s_args.get("q") or "").lower()))
@@ -375,29 +386,7 @@ class PharmaAssistantAgent:
                 if reply_hit or query_hit:
                     matched.append(it)
             chosen = matched if matched else items[:1]
-            for it in chosen:
-                pid = str(it.get("presentation_id") or "").strip()
-                if pid and pid not in chosen_pres_ids:
-                    chosen_pres_ids.append(pid)
             _collect_verified_source_ids({**sp, "items": chosen}, collected_source_ids)
-
-        if traces and not collected_source_ids["snomed"] and chosen_pres_ids:
-            already_detailed = {
-                str(t.arguments.get("identifier") or "").strip()
-                for t in traces
-                if t.tool == "get_medicine_details" and not t.is_error
-            }
-            to_fetch = [pid for pid in chosen_pres_ids[:3] if pid not in already_detailed]
-            if to_fetch:
-                det_results = await asyncio.gather(
-                    *(self._bridge.call_tool("get_medicine_details", {"identifier": pid}) for pid in to_fetch),
-                    return_exceptions=True,
-                )
-                for res in det_results:
-                    if isinstance(res, tuple) and len(res) == 2:
-                        det_payload, det_err = res
-                        if not det_err and isinstance(det_payload, dict):
-                            _collect_verified_source_ids(det_payload, collected_source_ids)
 
         final_reply = _enforce_grounding_and_provenance(final_reply, collected_source_ids, traces)
         self._sessions.append_turn(

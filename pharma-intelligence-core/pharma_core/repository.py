@@ -10,6 +10,7 @@ from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
 from pharma_core.catalog_queries import CatalogQueriesMixin
+from pharma_core.provenance_queries import ProvenanceQueriesMixin
 from pharma_core.context import assert_safe_identifier
 from pharma_core.errors import NotFoundError
 from pharma_core.normalization import (
@@ -91,7 +92,7 @@ def _normalize_sources(sources: Sequence[str] | None) -> list[str]:
     return out
 
 
-class GoldV2Repository(CatalogQueriesMixin):
+class GoldV2Repository(ProvenanceQueriesMixin, CatalogQueriesMixin):
     """Data-access layer over Gold v2 multi-tenant views and tables (0005-0012)."""
 
     def __init__(self, db: Queryable, gold_schema: str = "gold") -> None:

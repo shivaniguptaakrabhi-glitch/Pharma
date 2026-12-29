@@ -88,7 +88,15 @@ def annotate_trust_metadata(item: dict[str, Any]) -> dict[str, Any]:
 
 def annotate_collection(payload: dict[str, Any]) -> dict[str, Any]:
     out = dict(payload)
-    for key in ("items", "alternatives", "form_variants", "brand_family_siblings"):
+    for key in (
+        "items",
+        "alternatives",
+        "form_variants",
+        "brand_family_siblings",
+        "same_clinical_composition",
+        "pack_variants",
+        "strength_alternatives",
+    ):
         val = out.get(key)
         if isinstance(val, list):
             out[key] = [annotate_trust_metadata(item) for item in val]

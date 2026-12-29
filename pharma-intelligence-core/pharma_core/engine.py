@@ -89,6 +89,98 @@ class MedicineIntelligenceEngine:
             "abdm_hybrid_enabled": self.abdm.enabled,
         }
 
+    def _enrich_payload_provenance(self, ctx: RequestContext, payload: dict[str, Any]) -> dict[str, Any]:
+        """Attach rolled-up 1mg, ABDM, SNOMED CT, and hospital source_ids across clinical_drug_id equivalents."""
+        if not isinstance(payload, dict):
+            return payload
+        fetch_fn = getattr(self.repo, "fetch_rolled_up_provenance", None)
+        if not callable(fetch_fn):
+            return payload
+
+        pids: list[str] = []
+        cids: list[str] = []
+
+        def _scan(node: Any) -> None:
+            if isinstance(node, dict):
+                pid = node.get("presentation_id")
+                cid = node.get("clinical_drug_id")
+                if pid:
+                    pids.append(str(pid))
+                if cid:
+                    cids.append(str(cid))
+                for val in node.values():
+                    _scan(val)
+            elif isinstance(node, list):
+                for item in node:
+                    _scan(item)
+
+        _scan(payload)
+        if not pids and not cids:
+            return payload
+
+        try:
+            rollup = fetch_fn(
+                tenant_id=ctx.tenant_id,
+                user_subject=ctx.user_subject,
+                presentation_ids=pids,
+                clinical_drug_ids=cids,
+            )
+        except Exception as exc:
+            logger.debug("Rolled-up provenance lookup skipped: %s", exc)
+            return payload
+
+        if not isinstance(rollup, dict):
+            return payload
+        by_cd = rollup.get("by_clinical_drug") or {}
+        pres_to_cd = rollup.get("pres_to_cd") or {}
+        if not by_cd:
+            return payload
+
+        agg_scalars: dict[str, str] = {}
+        agg_lists: dict[str, set[str]] = {
+            "tata_1mg_ids": set(),
+            "abdm_brand_sctids": set(),
+            "snomed_ingredient_sctids": set(),
+            "snomed_route_sctids": set(),
+            "hospital_local_drug_codes": set(),
+        }
+
+        def _apply(node: Any) -> Any:
+            if isinstance(node, dict):
+                pid = str(node.get("presentation_id") or "")
+                cid = str(node.get("clinical_drug_id") or "") or pres_to_cd.get(pid, "")
+                updated = {k: _apply(v) for k, v in node.items()}
+                extra = by_cd.get(cid) if cid else None
+                if isinstance(extra, dict) and extra:
+                    existing = dict(updated.get("source_ids") or {}) if isinstance(updated.get("source_ids"), dict) else {}
+                    for k, v in extra.items():
+                        if isinstance(v, list):
+                            cur_list = list(existing.get(k) or []) if isinstance(existing.get(k), list) else []
+                            merged_list = sorted({str(x) for x in [*cur_list, *v] if x})[:10]
+                            if merged_list:
+                                existing[k] = merged_list
+                                if k in agg_lists:
+                                    agg_lists[k].update(merged_list)
+                        elif v is not None:
+                            existing.setdefault(k, v)
+                            if k in {"abdm_generic_sctid", "abdm_brand_sctid", "tata_1mg_id", "snomed_dose_form_sctid", "hospital_local_drug_code"}:
+                                agg_scalars.setdefault(k, str(v))
+                    updated["source_ids"] = existing
+                return updated
+            if isinstance(node, list):
+                return [_apply(item) for item in node]
+            return node
+
+        enriched = _apply(payload)
+        if isinstance(enriched, dict) and "source_ids" not in enriched:
+            summary: dict[str, Any] = dict(agg_scalars)
+            for k, vals in agg_lists.items():
+                if vals:
+                    summary[k] = sorted(vals)[:10]
+            if summary:
+                enriched["source_ids"] = summary
+        return enriched
+
     def _resolve_session_snapshot(self, ctx: RequestContext) -> tuple[dict[str, Any], str, tuple[int, int] | None]:
         snapshot = self.cache.get_auth_snapshot(ctx.tenant_id, ctx.user_subject)
         if snapshot is not None:
@@ -304,7 +396,7 @@ class MedicineIntelligenceEngine:
             )
             parts = res.pop("next_cursor_parts", None)
             res["next_cursor"] = encode_cursor(parts[0], parts[1]) if parts else None
-            return res
+            return self._enrich_payload_provenance(ctx, res)
 
         return self._run_cached(
             ctx=ctx,
@@ -610,19 +702,22 @@ class MedicineIntelligenceEngine:
                 "limit": limit,
                 "offset": offset,
             },
-            loader=lambda _snap: self.search_engine.search_by_ingredient(
-                tenant_id=ctx.tenant_id,
-                user_subject=ctx.user_subject,
-                ingredient_identifier=ingredient_identifier,
-                strength=_parse_optional_decimal(strength),
-                min_strength=_parse_optional_decimal(min_strength),
-                max_strength=_parse_optional_decimal(max_strength),
-                lt_strength=_parse_optional_decimal(lt_strength),
-                gt_strength=_parse_optional_decimal(gt_strength),
-                unit=unit,
-                sources=norm_sources,
-                limit=limit,
-                offset=offset,
+            loader=lambda _snap: self._enrich_payload_provenance(
+                ctx,
+                self.search_engine.search_by_ingredient(
+                    tenant_id=ctx.tenant_id,
+                    user_subject=ctx.user_subject,
+                    ingredient_identifier=ingredient_identifier,
+                    strength=_parse_optional_decimal(strength),
+                    min_strength=_parse_optional_decimal(min_strength),
+                    max_strength=_parse_optional_decimal(max_strength),
+                    lt_strength=_parse_optional_decimal(lt_strength),
+                    gt_strength=_parse_optional_decimal(gt_strength),
+                    unit=unit,
+                    sources=norm_sources,
+                    limit=limit,
+                    offset=offset,
+                ),
             ),
         )
 
@@ -649,15 +744,18 @@ class MedicineIntelligenceEngine:
                 "limit": limit,
                 "offset": offset,
             },
-            loader=lambda _snap: self.search_engine.search_by_composition(
-                tenant_id=ctx.tenant_id,
-                user_subject=ctx.user_subject,
-                ingredients=ingredients,
-                exact_match=exact_match,
-                dosage_form=dosage_form,
-                sources=norm_sources,
-                limit=limit,
-                offset=offset,
+            loader=lambda _snap: self._enrich_payload_provenance(
+                ctx,
+                self.search_engine.search_by_composition(
+                    tenant_id=ctx.tenant_id,
+                    user_subject=ctx.user_subject,
+                    ingredients=ingredients,
+                    exact_match=exact_match,
+                    dosage_form=dosage_form,
+                    sources=norm_sources,
+                    limit=limit,
+                    offset=offset,
+                ),
             ),
         )
 
@@ -683,13 +781,16 @@ class MedicineIntelligenceEngine:
                 "ingredient_ids": ings,
                 "patient_flags": flags,
             },
-            loader=lambda _snap: self.clinical_rules.check_regimen_safety(
-                tenant_id=ctx.tenant_id,
-                user_subject=ctx.user_subject,
-                presentation_ids=pres,
-                clinical_drug_ids=cds,
-                ingredient_ids=ings,
-                patient_flags=flags,
+            loader=lambda _snap: self._enrich_payload_provenance(
+                ctx,
+                self.clinical_rules.check_regimen_safety(
+                    tenant_id=ctx.tenant_id,
+                    user_subject=ctx.user_subject,
+                    presentation_ids=pres,
+                    clinical_drug_ids=cds,
+                    ingredient_ids=ings,
+                    patient_flags=flags,
+                ),
             ),
         )
 
@@ -737,14 +838,19 @@ class MedicineIntelligenceEngine:
                 "limit": limit,
                 "offset": offset,
             },
-            loader=lambda snap: self.repo.get_medicine_substitutes(
-                tenant_id=ctx.tenant_id,
-                user_subject=ctx.user_subject,
-                identifier=identifier,
-                policy=policy or str(snap.get("candidate_matching_policy") or "strict_clinical_drug"),
-                only_in_stock=only_in_stock,
-                limit=limit,
-                offset=offset,
+            loader=lambda snap: self._enrich_payload_provenance(
+                ctx,
+                annotate_collection(
+                    self.repo.get_medicine_substitutes(
+                        tenant_id=ctx.tenant_id,
+                        user_subject=ctx.user_subject,
+                        identifier=identifier,
+                        policy=policy or str(snap.get("candidate_matching_policy") or "strict_clinical_drug"),
+                        only_in_stock=only_in_stock,
+                        limit=limit,
+                        offset=offset,
+                    )
+                ),
             ),
         )
 
@@ -906,18 +1012,21 @@ class MedicineIntelligenceEngine:
                 "allergies": allergies,
                 "include_ingredient_safety": include_ingredient_safety,
             },
-            loader=lambda _snap: self.clinical_rules.check_prescription(
-                tenant_id=ctx.tenant_id,
-                user_subject=ctx.user_subject,
-                current_presentation_ids=c_pres,
-                current_clinical_drug_ids=c_cds,
-                current_ingredient_ids=c_ings,
-                proposed_presentation_ids=p_pres,
-                proposed_clinical_drug_ids=p_cds,
-                proposed_ingredient_ids=p_ings,
-                patient_flags=flags,
-                allergy_ingredients=allergies,
-                include_ingredient_safety=include_ingredient_safety,
+            loader=lambda _snap: self._enrich_payload_provenance(
+                ctx,
+                self.clinical_rules.check_prescription(
+                    tenant_id=ctx.tenant_id,
+                    user_subject=ctx.user_subject,
+                    current_presentation_ids=c_pres,
+                    current_clinical_drug_ids=c_cds,
+                    current_ingredient_ids=c_ings,
+                    proposed_presentation_ids=p_pres,
+                    proposed_clinical_drug_ids=p_cds,
+                    proposed_ingredient_ids=p_ings,
+                    patient_flags=flags,
+                    allergy_ingredients=allergies,
+                    include_ingredient_safety=include_ingredient_safety,
+                ),
             ),
         )
 
