@@ -1,4 +1,4 @@
-# Pharma-dagster — Unified Pharma Bronze → Silver (`dlt`) → Gold v2 Pipeline
+# pharma-dagster-pipeline — Unified Pharma Bronze → Silver (`dlt`) → Gold v2 Pipeline
 
 Dagster-orchestrated data pipeline uniting **Tata 1mg** (partitioned R2 JSON), **ABDM Drug Registry** (CDCI flat files), and **Tenant-Scoped Hospital Formularies** (CSV/JSON) into a single governed **Gold v2 PostgreSQL** catalog.
 
@@ -16,9 +16,9 @@ Dagster-orchestrated data pipeline uniting **Tata 1mg** (partitioned R2 JSON), *
 
 | Stage | Sources | Technology | Target |
 | :--- | :--- | :--- | :--- |
-| **Bronze** | Tata 1mg (`part_01`..`part_10`), ABDM `*Master.txt`, Hospital CSV/JSON | Cloudflare R2 + PostgreSQL `abdm.*` | Immutable raw snapshots |
+| **Bronze** | Tata 1mg (`part_01`..`part_10`), ABDM `*Master.txt`, Hospital CSV/JSON | Cloudflare R2 (`abdm/raw/snapshots/<run_id>/`) + PostgreSQL `abdm.*` | Immutable raw snapshots + manifests |
 | **Silver** | `bronze.*` | **`dlt`** (`merge` / `replace` + explicit column hints + quarantine + `max_error_rate` gate) | `pharma.*`, `silver_abdm.*`, `silver_hospital.*` |
-| **Gold v2** | All 3 Silver schemas | SQL migrations (`0005`–`0012.sql`) + `gold/build_tables_v2.py` | `gold.*` (canonical entities, crosswalk, RLS hospital tables) |
+| **Gold v2** | All 3 Silver schemas | SQL migrations (`0005`–`0015.sql`) + `gold/builders/build_tables_v2.py` | `gold.*` (canonical entities, crosswalk, RLS hospital tables, `pharma_api_ro`) |
 
 ---
 
@@ -26,7 +26,7 @@ Dagster-orchestrated data pipeline uniting **Tata 1mg** (partitioned R2 JSON), *
 
 ### 1. Apply Migrations
 ```powershell
-cd "d:\web scraping\Pharma-dagster"
+cd "d:\web scraping\pharma-dagster-pipeline"
 python -m gold.migrate --version all
 ```
 

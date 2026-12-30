@@ -11,7 +11,7 @@ import logging
 import os
 import re
 import time
-from typing import Any
+from typing import Any, Sequence
 from urllib.parse import urlparse, urlunparse
 import uuid
 
@@ -283,14 +283,57 @@ def _resolve_snomed_substance_aliases(
     )
 
 
+_DENOM_RAW_RE = re.compile(
+    r"/\s*(\d+(?:\.\d+)?)?\s*(milliliters?|millilitres?|liters?|litres?|milligrams?|grams?|ml|l|g|gm|mg)\b",
+    re.I,
+)
+
+
+def _extract_denom_from_raw(raw_strength: str | None, unit: str | None) -> tuple[float | None, str | None]:
+    for text in (raw_strength, unit):
+        if not text:
+            continue
+        m = _DENOM_RAW_RE.search(str(text))
+        if m:
+            d_val = float(m.group(1)) if m.group(1) else 1.0
+            _, d_unit, _ = _norm_unit(d_val, m.group(2))
+            if d_unit == "mg" and m.group(2).strip().lower() in {"g", "gm", "gram", "grams"}:
+                d_val_norm = d_val * 1000.0
+                return round(d_val_norm, 4), "mg"
+            return round(d_val, 4), (d_unit or m.group(2).strip().lower())
+    return None, None
+
+
+def _per_ing_sig_matches(
+    cand_sig: Sequence[tuple[str, float, str, float | None, str | None]],
+    onemg_sig: Sequence[tuple[str, float, str, float | None, str | None]],
+) -> bool:
+    if len(cand_sig) != len(onemg_sig) or not cand_sig:
+        return False
+    c_sorted = sorted(cand_sig, key=lambda x: x[0])
+    o_sorted = sorted(onemg_sig, key=lambda x: x[0])
+    for (ck, cv, cu, cdv, cdu), (ok, ov, ou, odv, odu) in zip(c_sorted, o_sorted):
+        if ck != ok or cu != ou:
+            return False
+        if (cdu or "") != (odu or ""):
+            return False
+        if cdu is not None:
+            if cdv is None or odv is None or abs(float(cdv) - float(odv)) > max(0.001, float(odv) * 0.01):
+                return False
+        if abs(float(cv) - float(ov)) > max(0.01, float(ov) * 0.01):
+            return False
+    return True
+
+
 def _match_abdm_clinical_drug(
-    abdm_cd_index: dict[tuple[str, ...], list[tuple[str, int, str, str, str, list[tuple[float, str]]]]],
+    abdm_cd_index: dict[tuple[str, ...], list[tuple[Any, ...]]],
     dedup_ings: list[tuple[Any, ...]],
     dosage_form: str | None,
     med_name: str | None,
     *,
     sctid_key: tuple[int, ...] | None = None,
-    abdm_cd_sctid_index: dict[tuple[int, ...], list[tuple[str, int, str, str, str, list[tuple[float, str]]]]] | None = None,
+    abdm_cd_sctid_index: dict[tuple[int, ...], list[tuple[Any, ...]]] | None = None,
+    ing_sctids: Sequence[int] | None = None,
 ) -> tuple[str, int] | None:
     """Deterministically match a Tata 1mg medicine to an ABDM clinical_drug using Canonical Identity Rules."""
     if not dedup_ings:
@@ -305,19 +348,31 @@ def _match_abdm_clinical_drug(
     if not candidates:
         return None
 
-    onemg_strengths_by_ing: list[tuple[str, str, float, str]] = []
-    for _ing_u, _ord, ing_name, _s_raw, s_val, s_unit, s_mg in dedup_ings:
-        n_val, n_unit, calc_mg = _norm_unit(s_val, s_unit)
-        use_mg = float(s_mg) if s_mg is not None else calc_mg
+    onemg_strengths_by_ing: list[tuple[str, str, float, str, float | None, str | None]] = []
+    for idx, item in enumerate(dedup_ings):
+        _ing_u, _ord, ing_name, s_raw, s_val, s_unit, s_mg = item[:7]
+        denom_val, denom_unit = _extract_denom_from_raw(s_raw, s_unit)
+        num_unit = s_unit.split("/", 1)[0].strip() if (s_unit and "/" in s_unit) else s_unit
+        n_val, n_unit, calc_mg = _norm_unit(s_val, num_unit)
+        use_mg = None if denom_unit is not None else (float(s_mg) if s_mg is not None else calc_mg)
         ing_full = re.sub(r"\s+", " ", (ing_name or "").strip().lower())
-        ing_k = _base_substance(ing_name)
+        ing_k = (
+            f"sctid:{int(ing_sctids[idx])}"
+            if (used_sctid_lookup and ing_sctids is not None and idx < len(ing_sctids))
+            else _base_substance(ing_name)
+        )
         if use_mg is not None:
-            onemg_strengths_by_ing.append((ing_full, ing_k, round(use_mg, 4), "mg"))
+            onemg_strengths_by_ing.append((ing_full, ing_k, round(use_mg, 4), "mg", denom_val, denom_unit))
         elif n_val is not None and n_unit:
-            onemg_strengths_by_ing.append((ing_full, ing_k, round(float(n_val), 4), n_unit))
+            onemg_strengths_by_ing.append((ing_full, ing_k, round(float(n_val), 4), n_unit, denom_val, denom_unit))
     if len(onemg_strengths_by_ing) != len(dedup_ings):
         return None
-    onemg_strengths = sorted((v, u) for _, _, v, u in onemg_strengths_by_ing)
+
+    onemg_ing_sig = [
+        (ing_k, ov, ou, odv, odu)
+        for _ifull, ing_k, ov, ou, odv, odu in onemg_strengths_by_ing
+    ]
+    onemg_strengths = sorted((v, u) for _, _, v, u, _, _ in onemg_strengths_by_ing)
 
     onemg_form = _form_family(dosage_form or med_name)
     onemg_rel = _release_tag(f"{dosage_form or ''} {med_name or ''}")
@@ -326,9 +381,9 @@ def _match_abdm_clinical_drug(
 
     matches: list[tuple[str, int]] = []
     seen_uids: set[str] = set()
-    for abdm_uid, abdm_sctid, abdm_name, abdm_form, abdm_rel, abdm_strengths in candidates:
-        if len(abdm_strengths) != len(onemg_strengths):
-            continue
+    for cand in candidates:
+        abdm_uid, abdm_sctid, abdm_name, abdm_form, abdm_rel, abdm_strengths = cand[:6]
+        abdm_ing_sig = cand[6] if len(cand) >= 7 else None
         if not abdm_form or onemg_form != abdm_form:
             continue
         if onemg_rel != abdm_rel:
@@ -337,28 +392,49 @@ def _match_abdm_clinical_drug(
         if not used_sctid_lookup and abdm_name:
             abdm_low = abdm_name.lower()
             if not all(
-                (ifull == ik) or (ifull in abdm_low)
-                for ifull, ik, _ov, _ou in onemg_strengths_by_ing
+                (ifull == _base_substance(ifull)) or (ifull in abdm_low)
+                for ifull, _ik, _ov, _ou, _odv, _odu in onemg_strengths_by_ing
                 if ifull
             ):
                 continue
-        # For multi-ingredient drugs, verify each ingredient's own strength appears in abdm_name when available
-        if len(onemg_strengths_by_ing) > 1 and abdm_name:
-            abdm_low = abdm_name.lower()
+
+        if abdm_ing_sig is not None:
+            if not _per_ing_sig_matches(abdm_ing_sig, onemg_ing_sig):
+                continue
+        else:
+            if len(abdm_strengths) != len(onemg_strengths):
+                continue
             if not all(
-                any(
-                    abs(av - ov) <= max(0.01, ov * 0.01) and au == ou
-                    for av, au in abdm_strengths
-                )
-                and (not ik or ik in abdm_low or sctid_key is not None)
-                for _ifull, ik, ov, ou in onemg_strengths_by_ing
+                au == ou and abs(av - ov) <= max(0.01, ov * 0.01)
+                for (av, au), (ov, ou) in zip(abdm_strengths, onemg_strengths)
             ):
                 continue
-        if not all(
-            au == ou and abs(av - ov) <= max(0.01, ov * 0.01)
-            for (av, au), (ov, ou) in zip(abdm_strengths, onemg_strengths)
-        ):
-            continue
+            # Legacy 6-tuple fallback for multi-ingredient drugs: reject swapped strengths via name order check
+            if len(onemg_strengths_by_ing) > 1 and abdm_name:
+                abdm_low = abdm_name.lower()
+                matched_paired = True
+                for ifull, _ik, ov, ou, _odv, _odu in onemg_strengths_by_ing:
+                    pos = abdm_low.find(ifull)
+                    if pos < 0:
+                        first_w = ifull.split()[0] if ifull else ""
+                        pos = abdm_low.find(first_w) if len(first_w) >= 4 else -1
+                    if pos < 0:
+                        matched_paired = False
+                        break
+                    after = abdm_low[pos:]
+                    m_st = _ABDM_STRENGTH_RE.search(after)
+                    if not m_st:
+                        matched_paired = False
+                        break
+                    nv, nu, mg = _norm_unit(float(m_st.group(1)), m_st.group(2))
+                    av = mg if mg is not None else nv
+                    au = "mg" if mg is not None else (nu or "")
+                    if av is None or au != ou or abs(av - ov) > max(0.01, ov * 0.01):
+                        matched_paired = False
+                        break
+                if not matched_paired:
+                    continue
+
         if abdm_uid not in seen_uids:
             seen_uids.add(abdm_uid)
             matches.append((abdm_uid, abdm_sctid))
@@ -381,6 +457,57 @@ def _table_exists(conn: psycopg.Connection, schema_name: str, table_name: str) -
         )
         return bool(cur.fetchone()[0])
 
+
+
+def _make_run_batch_id(
+    source_code: str,
+    run_id: str | None = None,
+) -> tuple[str, str]:
+    """Return a run-specific (batch_id, pipeline_run_id); deterministic when ``run_id`` is explicitly supplied."""
+    eff_run = (run_id or "").strip() or f"{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}_{uuid.uuid4().hex[:8]}"
+    batch_id = str(uuid.uuid5(_NS, f"batch:{source_code}:{eff_run}"))
+    return batch_id, eff_run
+
+
+def _create_ingestion_batch(
+    cur: psycopg.Cursor,
+    *,
+    source_id: str,
+    source_code: str,
+    source_version: str,
+    tenant_id: str | None = None,
+    run_id: str | None = None,
+    snomed_edition: str | None = None,
+    snomed_release_version: str | None = None,
+    artifact_uri: str | None = None,
+) -> tuple[str, str]:
+    batch_id, eff_run = _make_run_batch_id(source_code, run_id=run_id)
+    cur.execute(
+        """
+        INSERT INTO gold.ingestion_batches (
+            batch_id, source_id, tenant_id, source_version,
+            snomed_edition, snomed_release_version, pipeline_run_id, artifact_uri
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        ON CONFLICT (batch_id) DO UPDATE SET
+            source_version = EXCLUDED.source_version,
+            artifact_uri = COALESCE(EXCLUDED.artifact_uri, gold.ingestion_batches.artifact_uri)
+        """,
+        (batch_id, source_id, tenant_id, source_version, snomed_edition, snomed_release_version, eff_run, artifact_uri),
+    )
+    return batch_id, eff_run
+
+
+def _complete_ingestion_batch(cur: psycopg.Cursor, batch_id: str, record_count: int) -> None:
+    cur.execute(
+        """
+        UPDATE gold.ingestion_batches
+        SET record_count = %s,
+            completed_at = NOW()
+        WHERE batch_id = %s
+        """,
+        (max(0, int(record_count)), batch_id),
+    )
 
 
 def _bump_cache_epoch_after_gold_publish() -> bool:

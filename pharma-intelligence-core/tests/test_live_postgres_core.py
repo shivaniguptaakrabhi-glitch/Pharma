@@ -21,8 +21,8 @@ from pharma_core.engine import MedicineIntelligenceEngine
 from pharma_core.repository import GoldV2Repository
 from tests.fakes import FakeRedis
 
-V2_MIGRATIONS_DIR = Path(__file__).resolve().parents[2] / "Pharma" / "gold" / "migrations" / "v2"
-PHARMA_ENV_PATH = Path(__file__).resolve().parents[2] / "Pharma" / ".env"
+V2_MIGRATIONS_DIR = Path(__file__).resolve().parents[2] / "pharma-dagster-pipeline" / "gold" / "migrations" / "v2"
+PHARMA_ENV_PATH = Path(__file__).resolve().parents[2] / "pharma-dagster-pipeline" / ".env"
 
 TENANT_A = str(uuid.uuid4())
 TENANT_B = str(uuid.uuid4())

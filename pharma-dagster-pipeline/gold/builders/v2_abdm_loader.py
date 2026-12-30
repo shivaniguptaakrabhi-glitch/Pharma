@@ -15,6 +15,8 @@ from gold.builders.v2_common import (
     SOURCE_ABDM_ID,
     _NS,
     _base_substance,
+    _complete_ingestion_batch,
+    _create_ingestion_batch,
     _db_name_from_dsn,
     _executemany_batched,
     _extract_abdm_strengths,
@@ -414,7 +416,15 @@ def _load_abdm(target_conn: psycopg.Connection, abdm_dsn: str) -> dict[str, Any]
 
 
 
-def _load_abdm_from_silver(target_conn: psycopg.Connection, silver_abdm_schema: str = "silver_abdm") -> dict[str, Any]:
+def _load_abdm_from_silver(
+    target_conn: psycopg.Connection,
+    silver_abdm_schema: str = "silver_abdm",
+    *,
+    complete_snapshot: bool = True,
+    run_id: str | None = None,
+    source_version: str = "silver_abdm",
+    artifact_uri: str | None = None,
+) -> dict[str, Any]:
     """Load normalized `silver_abdm.*` tables into Gold v2 and return lookup maps for Tata 1mg alignment."""
     maps: dict[str, Any] = {
         "dose_form_by_name": {},
@@ -430,6 +440,16 @@ def _load_abdm_from_silver(target_conn: psycopg.Connection, silver_abdm_schema: 
         logger.warning("Schema %s.abdm_clinical_drugs not found; skipping ABDM Silver -> Gold v2 load.", silver_abdm_schema)
         return maps
 
+    has_substances_tbl = _table_exists(target_conn, silver_abdm_schema, "abdm_substances")
+    has_cdi_tbl = _table_exists(target_conn, silver_abdm_schema, "abdm_clinical_drug_ingredients")
+    has_routes_tbl = _table_exists(target_conn, silver_abdm_schema, "abdm_routes")
+    has_cdr_tbl = _table_exists(target_conn, silver_abdm_schema, "abdm_clinical_drug_routes")
+    if not has_substances_tbl or not has_cdi_tbl:
+        raise RuntimeError(
+            f"Incomplete ABDM Silver snapshot in {silver_abdm_schema}: "
+            "abdm_substances and abdm_clinical_drug_ingredients are required to publish Gold safely."
+        )
+
     df_by_sctid: dict[int, str] = {}
     df_name_by_sctid: dict[int, str] = {}
     rt_by_sctid: dict[int, str] = {}
@@ -443,6 +463,17 @@ def _load_abdm_from_silver(target_conn: psycopg.Connection, silver_abdm_schema: 
 
     s_id = sql.Identifier(silver_abdm_schema)
     with target_conn.cursor() as src, target_conn.cursor() as dst:
+        run_batch_id, _ = _create_ingestion_batch(
+            dst,
+            source_id=SOURCE_ABDM_ID,
+            source_code="abdm",
+            source_version=source_version,
+            run_id=run_id,
+            snomed_edition="India Edition",
+            snomed_release_version=source_version,
+            artifact_uri=artifact_uri,
+        )
+
         if _table_exists(target_conn, silver_abdm_schema, "abdm_dose_forms"):
             src.execute(sql.SQL("SELECT sctid, name FROM {s}.abdm_dose_forms").format(s=s_id))
             df_rows = []
@@ -453,13 +484,17 @@ def _load_abdm_from_silver(target_conn: psycopg.Connection, silver_abdm_schema: 
                 df_by_sctid[sc] = uid
                 df_name_by_sctid[sc] = clean_name
                 maps["dose_form_by_name"].setdefault(clean_name.lower(), uid)
-                df_rows.append((uid, sc, clean_name, "India Edition", "snapshot", True, SOURCE_ABDM_ID, BATCH_ABDM_ID))
+                df_rows.append((uid, sc, clean_name, "India Edition", source_version, True, SOURCE_ABDM_ID, run_batch_id))
             _executemany_batched(
                 dst,
                 """
                 INSERT INTO gold.dose_forms (dose_form_id, snomed_sctid, name, snomed_edition, snomed_release_version, snomed_is_active, source_id, batch_id)
                 VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-                ON CONFLICT (snomed_sctid) DO NOTHING
+                ON CONFLICT (snomed_sctid) DO UPDATE SET
+                    name = EXCLUDED.name,
+                    snomed_release_version = EXCLUDED.snomed_release_version,
+                    batch_id = EXCLUDED.batch_id
+                WHERE gold.dose_forms.name IS DISTINCT FROM EXCLUDED.name
                 """,
                 df_rows,
                 "silver_abdm.dose_forms",
@@ -472,13 +507,17 @@ def _load_abdm_from_silver(target_conn: psycopg.Connection, silver_abdm_schema: 
                 sc = int(sctid)
                 uid = str(uuid.uuid5(_NS, f"abdm:route:{sc}"))
                 rt_by_sctid[sc] = uid
-                rt_rows.append((uid, sc, (name or f"Route {sc}").strip(), "India Edition", "snapshot", True, SOURCE_ABDM_ID, BATCH_ABDM_ID))
+                rt_rows.append((uid, sc, (name or f"Route {sc}").strip(), "India Edition", source_version, True, SOURCE_ABDM_ID, run_batch_id))
             _executemany_batched(
                 dst,
                 """
                 INSERT INTO gold.routes_of_administration (route_id, snomed_sctid, name, snomed_edition, snomed_release_version, snomed_is_active, source_id, batch_id)
                 VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-                ON CONFLICT (snomed_sctid) DO NOTHING
+                ON CONFLICT (snomed_sctid) DO UPDATE SET
+                    name = EXCLUDED.name,
+                    snomed_release_version = EXCLUDED.snomed_release_version,
+                    batch_id = EXCLUDED.batch_id
+                WHERE gold.routes_of_administration.name IS DISTINCT FROM EXCLUDED.name
                 """,
                 rt_rows,
                 "silver_abdm.routes",
@@ -491,13 +530,16 @@ def _load_abdm_from_silver(target_conn: psycopg.Connection, silver_abdm_schema: 
                 sc = int(sctid)
                 uid = str(uuid.uuid5(_NS, f"abdm:product:{sc}"))
                 bf_by_sctid[sc] = uid
-                bf_rows.append((uid, sc, (name or f"Product {sc}").strip(), SOURCE_ABDM_ID, BATCH_ABDM_ID))
+                bf_rows.append((uid, sc, (name or f"Product {sc}").strip(), SOURCE_ABDM_ID, run_batch_id))
             _executemany_batched(
                 dst,
                 """
                 INSERT INTO gold.brand_families (brand_family_id, abdm_product_sctid, family_name, source_id, batch_id)
                 VALUES (%s, %s, %s, %s, %s)
-                ON CONFLICT (abdm_product_sctid) DO NOTHING
+                ON CONFLICT (abdm_product_sctid) DO UPDATE SET
+                    family_name = EXCLUDED.family_name,
+                    batch_id = EXCLUDED.batch_id
+                WHERE gold.brand_families.family_name IS DISTINCT FROM EXCLUDED.family_name
                 """,
                 bf_rows,
                 "silver_abdm.brand_families",
@@ -513,13 +555,18 @@ def _load_abdm_from_silver(target_conn: psycopg.Connection, silver_abdm_schema: 
                 slug = slug_val or _slug(clean_name, f"supplier-{sc}")
                 party_by_sctid[sc] = uid
                 maps["party_by_slug"].setdefault(slug, uid)
-                party_rows.append((uid, sc, clean_name, slug, country, SOURCE_ABDM_ID, BATCH_ABDM_ID))
+                party_rows.append((uid, sc, clean_name, slug, country, SOURCE_ABDM_ID, run_batch_id))
             _executemany_batched(
                 dst,
                 """
                 INSERT INTO gold.parties (party_id, abdm_supplier_sctid, party_name, normalized_slug, country, source_id, batch_id)
                 VALUES (%s, %s, %s, %s, %s, %s, %s)
-                ON CONFLICT (abdm_supplier_sctid) DO NOTHING
+                ON CONFLICT (abdm_supplier_sctid) DO UPDATE SET
+                    party_name = EXCLUDED.party_name,
+                    country = COALESCE(EXCLUDED.country, gold.parties.country),
+                    batch_id = EXCLUDED.batch_id
+                WHERE gold.parties.party_name IS DISTINCT FROM EXCLUDED.party_name
+                   OR gold.parties.country IS DISTINCT FROM COALESCE(EXCLUDED.country, gold.parties.country)
                 """,
                 party_rows,
                 "silver_abdm.parties",
@@ -547,7 +594,7 @@ def _load_abdm_from_silver(target_conn: psycopg.Connection, silver_abdm_schema: 
                 if base_n:
                     maps["ing_sctid_by_name"].setdefault(base_n, sc)
                 maps["ingredient_by_slug"].setdefault(slug, uid)
-                ing_rows.append((uid, sc, clean_name, slug, "India Edition", "snapshot", True, cas, unii, mf, mw, smiles, inchi, iupac, desc, tox, SOURCE_ABDM_ID, BATCH_ABDM_ID))
+                ing_rows.append((uid, sc, clean_name, slug, "India Edition", source_version, True, cas, unii, mf, mw, smiles, inchi, iupac, desc, tox, SOURCE_ABDM_ID, run_batch_id))
             _executemany_batched(
                 dst,
                 """
@@ -558,7 +605,22 @@ def _load_abdm_from_silver(target_conn: psycopg.Connection, silver_abdm_schema: 
                     smiles, inchi, iupac_name, description, toxicity, source_id, batch_id
                 )
                 VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                ON CONFLICT (snomed_sctid) DO NOTHING
+                ON CONFLICT (snomed_sctid) DO UPDATE SET
+                    ingredient_name = EXCLUDED.ingredient_name,
+                    cas_number = COALESCE(EXCLUDED.cas_number, gold.ingredients.cas_number),
+                    unii = COALESCE(EXCLUDED.unii, gold.ingredients.unii),
+                    molecular_formula = COALESCE(EXCLUDED.molecular_formula, gold.ingredients.molecular_formula),
+                    molecular_weight = COALESCE(EXCLUDED.molecular_weight, gold.ingredients.molecular_weight),
+                    smiles = COALESCE(EXCLUDED.smiles, gold.ingredients.smiles),
+                    inchi = COALESCE(EXCLUDED.inchi, gold.ingredients.inchi),
+                    iupac_name = COALESCE(EXCLUDED.iupac_name, gold.ingredients.iupac_name),
+                    description = COALESCE(EXCLUDED.description, gold.ingredients.description),
+                    toxicity = COALESCE(EXCLUDED.toxicity, gold.ingredients.toxicity),
+                    snomed_release_version = EXCLUDED.snomed_release_version,
+                    batch_id = EXCLUDED.batch_id
+                WHERE gold.ingredients.ingredient_name IS DISTINCT FROM EXCLUDED.ingredient_name
+                   OR gold.ingredients.cas_number IS DISTINCT FROM COALESCE(EXCLUDED.cas_number, gold.ingredients.cas_number)
+                   OR gold.ingredients.description IS DISTINCT FROM COALESCE(EXCLUDED.description, gold.ingredients.description)
                 """,
                 ing_rows,
                 "silver_abdm.ingredients",
@@ -602,20 +664,44 @@ def _load_abdm_from_silver(target_conn: psycopg.Connection, silver_abdm_schema: 
             inames = [item[1] for item in sub_items]
             fallback_strengths = parse_abdm_multi_ingredient_strengths(clean_name, inames) if sub_items else []
             parsed_cd_strengths[gs] = fallback_strengths
-            cd_entry = (
-                uid,
-                gs,
-                clean_name,
-                _form_family(df_name or clean_name),
-                _release_tag(f"{df_name} {clean_name}"),
-                _extract_abdm_strengths(clean_name),
-            )
+            base_ing_sig: list[tuple[str, float, str, float | None, str | None]] = []
+            sctid_ing_sig: list[tuple[str, float, str, float | None, str | None]] = []
+            sig_complete = bool(sub_items)
+            for idx_i, item in enumerate(sub_items):
+                ss_i, iname_i, _sr, sv_i, su_i, smg_i, dv_i, du_i = item
+                fb_i = fallback_strengths[idx_i] if idx_i < len(fallback_strengths) else {}
+                u_val = sv_i if sv_i is not None else fb_i.get("strength_value")
+                u_unit = su_i or fb_i.get("strength_unit")
+                u_mg = smg_i if smg_i is not None else fb_i.get("strength_mg")
+                u_dv = dv_i if dv_i is not None else fb_i.get("denominator_value")
+                u_du = du_i or fb_i.get("denominator_unit")
+                nv_i, nu_i, calc_mg_i = _norm_unit(u_val, u_unit)
+                final_mg_i = None if u_du else (float(u_mg) if u_mg is not None else calc_mg_i)
+                if final_mg_i is not None:
+                    sig_val, sig_unit = round(final_mg_i, 4), "mg"
+                elif nv_i is not None and nu_i:
+                    sig_val, sig_unit = round(float(nv_i), 4), nu_i
+                else:
+                    sig_complete = False
+                    break
+                du_norm = str(u_du).strip().lower() if u_du else None
+                dv_norm = round(float(u_dv), 4) if (du_norm and u_dv is not None) else None
+                base_ing_sig.append((_base_substance(iname_i), sig_val, sig_unit, dv_norm, du_norm))
+                sctid_ing_sig.append((f"sctid:{int(ss_i)}", sig_val, sig_unit, dv_norm, du_norm))
+
+            cd_form = _form_family(df_name or clean_name)
+            cd_rel = _release_tag(f"{df_name} {clean_name}")
+            cd_strengths = _extract_abdm_strengths(clean_name)
             base_key = tuple(sorted(_base_substance(iname) for iname in inames if _base_substance(iname)))
             if base_key:
-                maps["abdm_cd_index"][base_key].append(cd_entry)
+                maps["abdm_cd_index"][base_key].append(
+                    (uid, gs, clean_name, cd_form, cd_rel, cd_strengths, base_ing_sig if sig_complete else [])
+                )
             sctid_key = tuple(sorted(item[0] for item in sub_items))
             if sctid_key:
-                maps["abdm_cd_sctid_index"][sctid_key].append(cd_entry)
+                maps["abdm_cd_sctid_index"][sctid_key].append(
+                    (uid, gs, clean_name, cd_form, cd_rel, cd_strengths, sctid_ing_sig if sig_complete else [])
+                )
 
             resolved_salt = (salt_disp or "").strip() or None
             if not resolved_salt and sub_items:
@@ -628,15 +714,15 @@ def _load_abdm_from_silver(target_conn: psycopg.Connection, silver_abdm_schema: 
             raw_hash = _sha256_row({"id": gs, "name": clean_name, "dose_form_id": df_sctid})
             cd_rows.append(
                 (
-                    uid, gs, clean_name, resolved_salt, "India Edition", "snapshot", True,
+                    uid, gs, clean_name, resolved_salt, "India Edition", source_version, True,
                     int(ing_cnt or len(sub_items)), df_uuid, trole, ind, contra, cls_txt, reg_src,
-                    SOURCE_ABDM_ID, BATCH_ABDM_ID,
+                    SOURCE_ABDM_ID, run_batch_id,
                 )
             )
             smr_uuid = str(uuid.uuid5(_NS, f"smr:abdm:clinical_drug:{gs}"))
-            smr_rows.append((smr_uuid, None, SOURCE_ABDM_ID, str(gs), "clinical_drug", BATCH_ABDM_ID, "snapshot", raw_hash))
+            smr_rows.append((smr_uuid, None, SOURCE_ABDM_ID, str(gs), "clinical_drug", run_batch_id, source_version, raw_hash))
             cw_uuid = str(uuid.uuid5(_NS, f"cw:abdm:clinical_drug:{gs}"))
-            cw_rows.append((cw_uuid, smr_uuid, None, SOURCE_ABDM_ID, "clinical_drug", uid, "built_in_sctid", 1.0, "auto_approved", BATCH_ABDM_ID, raw_hash))
+            cw_rows.append((cw_uuid, smr_uuid, None, SOURCE_ABDM_ID, "clinical_drug", uid, "built_in_sctid", 1.0, "auto_approved", run_batch_id, raw_hash))
 
         _executemany_batched(
             dst,
@@ -672,7 +758,11 @@ def _load_abdm_from_silver(target_conn: psycopg.Connection, silver_abdm_schema: 
                 entity_scope, batch_id, source_version, raw_hash
             )
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-            ON CONFLICT (source_record_uuid) DO NOTHING
+            ON CONFLICT (source_record_uuid) DO UPDATE SET
+                batch_id = EXCLUDED.batch_id,
+                source_version = EXCLUDED.source_version,
+                raw_hash = EXCLUDED.raw_hash,
+                source_updated_at = NOW()
             """,
             smr_rows,
             "silver_abdm.source_medicine_records",
@@ -686,19 +776,40 @@ def _load_abdm_from_silver(target_conn: psycopg.Connection, silver_abdm_schema: 
                 verification_status, batch_id, row_hash
             )
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-            ON CONFLICT (crosswalk_id) DO NOTHING
+            ON CONFLICT (crosswalk_id) DO UPDATE SET
+                batch_id = EXCLUDED.batch_id,
+                row_hash = EXCLUDED.row_hash
+            WHERE gold.canonical_crosswalk.row_hash IS DISTINCT FROM EXCLUDED.row_hash
             """,
             cw_rows,
             "silver_abdm.canonical_crosswalk",
         )
 
-        if _table_exists(target_conn, silver_abdm_schema, "abdm_clinical_drug_routes"):
+        if has_cdr_tbl:
+            if not has_routes_tbl:
+                raise RuntimeError(
+                    f"Incomplete ABDM Silver snapshot in {silver_abdm_schema}: "
+                    "abdm_clinical_drug_routes present without abdm_routes."
+                )
             src.execute(sql.SQL("SELECT abdm_generic_sctid, route_sctid FROM {s}.abdm_clinical_drug_routes").format(s=s_id))
-            cdr_rows = [
-                (cd_by_sctid[int(gs)], rt_by_sctid[int(rs)], SOURCE_ABDM_ID, BATCH_ABDM_ID)
-                for gs, rs in src.fetchall()
-                if int(gs) in cd_by_sctid and int(rs) in rt_by_sctid
-            ]
+            cdr_rows = []
+            unresolved_routes: list[tuple[int, int]] = []
+            for gs, rs in src.fetchall():
+                gs_i, rs_i = int(gs), int(rs)
+                if gs_i not in cd_by_sctid:
+                    continue
+                if rs_i not in rt_by_sctid:
+                    unresolved_routes.append((gs_i, rs_i))
+                    continue
+                cdr_rows.append((cd_by_sctid[gs_i], rt_by_sctid[rs_i], SOURCE_ABDM_ID, run_batch_id))
+
+            if unresolved_routes:
+                raise RuntimeError(
+                    f"Aborted ABDM route reconciliation: {len(unresolved_routes)} unresolved route SCTID(s) "
+                    f"(e.g. generic={unresolved_routes[0][0]}, route={unresolved_routes[0][1]}); "
+                    "existing Gold routes preserved."
+                )
+
             if cd_by_sctid:
                 with target_conn.cursor() as cur_cd_tmp:
                     cur_cd_tmp.execute(
@@ -729,7 +840,7 @@ def _load_abdm_from_silver(target_conn: psycopg.Connection, silver_abdm_schema: 
                 cdr_rows,
                 "silver_abdm.clinical_drug_routes",
             )
-            if cd_by_sctid:
+            if cd_by_sctid and complete_snapshot:
                 dst.execute(
                     """
                     DELETE FROM gold.clinical_drug_routes cdr
@@ -751,6 +862,7 @@ def _load_abdm_from_silver(target_conn: psycopg.Connection, silver_abdm_schema: 
                 )
 
         cdi_rows = []
+        unresolved_ingredients: list[tuple[int, int]] = []
         for gs, pairs in gs_by_generic.items():
             cd_u = cd_by_sctid.get(gs)
             if not cd_u:
@@ -767,12 +879,35 @@ def _load_abdm_from_silver(target_conn: psycopg.Connection, silver_abdm_schema: 
                 use_d_unit = d_unit or fb.get("denominator_unit")
                 n_val, n_unit, calc_mg = _norm_unit(use_val, use_unit)
                 final_mg = float(use_mg) if use_mg is not None else calc_mg
-                if ss in ing_by_sctid:
-                    cdi_rows.append((
-                        cd_u, ing_by_sctid[ss], order_i, iname,
-                        use_raw, use_val, use_unit, final_mg, n_val, n_unit, use_d_val, use_d_unit,
-                        SOURCE_ABDM_ID, BATCH_ABDM_ID,
-                    ))
+                if ss not in ing_by_sctid:
+                    unresolved_ingredients.append((gs, ss))
+                    continue
+                cdi_rows.append((
+                    cd_u, ing_by_sctid[ss], order_i, iname,
+                    use_raw, use_val, use_unit, final_mg, n_val, n_unit, use_d_val, use_d_unit,
+                    SOURCE_ABDM_ID, run_batch_id,
+                ))
+
+        if unresolved_ingredients:
+            raise RuntimeError(
+                f"Aborted ABDM ingredient reconciliation: {len(unresolved_ingredients)} unresolved substance SCTID(s) "
+                f"(e.g. generic={unresolved_ingredients[0][0]}, substance={unresolved_ingredients[0][1]}); "
+                "existing Gold ingredients preserved."
+            )
+
+        if cd_by_sctid and not has_cdr_tbl:
+            with target_conn.cursor() as cur_cd_tmp:
+                cur_cd_tmp.execute(
+                    "CREATE TEMP TABLE IF NOT EXISTS _tmp_abdm_cd_sil (clinical_drug_id uuid PRIMARY KEY) ON COMMIT DROP"
+                )
+                cur_cd_tmp.execute("TRUNCATE _tmp_abdm_cd_sil")
+                _executemany_batched(
+                    cur_cd_tmp,
+                    "INSERT INTO _tmp_abdm_cd_sil (clinical_drug_id) VALUES (%s) ON CONFLICT DO NOTHING",
+                    [(cid,) for cid in cd_by_sctid.values()],
+                    "silver_abdm.tmp_cd_all",
+                )
+
         if cdi_rows:
             with target_conn.cursor() as cur_ing_tmp:
                 cur_ing_tmp.execute(
@@ -811,7 +946,7 @@ def _load_abdm_from_silver(target_conn: psycopg.Connection, silver_abdm_schema: 
             cdi_rows,
             "silver_abdm.clinical_drug_ingredients",
         )
-        if cd_by_sctid:
+        if cd_by_sctid and complete_snapshot:
             dst.execute(
                 """
                 DELETE FROM gold.clinical_drug_ingredients cdi
@@ -851,10 +986,10 @@ def _load_abdm_from_silver(target_conn: psycopg.Connection, silver_abdm_schema: 
                 bd_u = str(uuid.uuid5(_NS, f"abdm:brand:{bs}"))
                 bd_by_sctid[bs] = bd_u
                 clean_name = (bname or f"Brand {bs}").strip()
-                bd_rows.append((bd_u, bs, cd_u, bf_u, sup_u, clean_name, lic_no, lic_st, excip, SOURCE_ABDM_ID, BATCH_ABDM_ID))
+                bd_rows.append((bd_u, bs, cd_u, bf_u, sup_u, clean_name, lic_no, lic_st, excip, SOURCE_ABDM_ID, run_batch_id))
                 if cd_u is not None:
                     p_u = str(uuid.uuid5(_NS, f"abdm:presentation:{bs}"))
-                    pres_rows.append((p_u, cd_u, bd_u, sup_u, clean_name, SOURCE_ABDM_ID, BATCH_ABDM_ID))
+                    pres_rows.append((p_u, cd_u, bd_u, sup_u, clean_name, SOURCE_ABDM_ID, run_batch_id))
             _executemany_batched(
                 dst,
                 """
@@ -864,7 +999,20 @@ def _load_abdm_from_silver(target_conn: psycopg.Connection, silver_abdm_schema: 
                     source_id, batch_id
                 )
                 VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                ON CONFLICT (abdm_brand_sctid) DO NOTHING
+                ON CONFLICT (abdm_brand_sctid) DO UPDATE SET
+                    brand_family_id = EXCLUDED.brand_family_id,
+                    supplier_id = EXCLUDED.supplier_id,
+                    brand_drug_name = EXCLUDED.brand_drug_name,
+                    license_number = EXCLUDED.license_number,
+                    license_status = EXCLUDED.license_status,
+                    excipient = EXCLUDED.excipient,
+                    batch_id = EXCLUDED.batch_id
+                WHERE gold.branded_drugs.brand_drug_name IS DISTINCT FROM EXCLUDED.brand_drug_name
+                   OR gold.branded_drugs.supplier_id IS DISTINCT FROM EXCLUDED.supplier_id
+                   OR gold.branded_drugs.brand_family_id IS DISTINCT FROM EXCLUDED.brand_family_id
+                   OR gold.branded_drugs.license_number IS DISTINCT FROM EXCLUDED.license_number
+                   OR gold.branded_drugs.license_status IS DISTINCT FROM EXCLUDED.license_status
+                   OR gold.branded_drugs.excipient IS DISTINCT FROM EXCLUDED.excipient
                 """,
                 bd_rows,
                 "silver_abdm.branded_drugs",
@@ -877,11 +1025,17 @@ def _load_abdm_from_silver(target_conn: psycopg.Connection, silver_abdm_schema: 
                     presentation_name, source_id, batch_id
                 )
                 VALUES (%s, %s, %s, %s, %s, %s, %s)
-                ON CONFLICT (presentation_id) DO NOTHING
+                ON CONFLICT (presentation_id) DO UPDATE SET
+                    manufacturer_id = EXCLUDED.manufacturer_id,
+                    presentation_name = EXCLUDED.presentation_name,
+                    batch_id = EXCLUDED.batch_id
+                WHERE gold.presentations.presentation_name IS DISTINCT FROM EXCLUDED.presentation_name
+                   OR gold.presentations.manufacturer_id IS DISTINCT FROM EXCLUDED.manufacturer_id
                 """,
                 pres_rows,
                 "silver_abdm.presentations",
             )
+        _complete_ingestion_batch(dst, run_batch_id, len(cd_rows))
         target_conn.commit()
 
     return maps

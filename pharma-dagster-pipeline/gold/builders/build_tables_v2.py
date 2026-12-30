@@ -62,6 +62,8 @@ def sync_gold_v2_from_silver(
     silver_abdm_schema: str = "silver_abdm",
     silver_hospital_schema: str = "silver_hospital",
     onemg_dsn: str | None = None,
+    run_id: str | None = None,
+    artifact_uri: str | None = None,
 ) -> dict[str, Any]:
     """Dagster-native Gold v2 sync reading `silver_abdm.*`, `silver_hospital.*`, and Tata 1mg Gold v1/Silver."""
     mig_res = apply_migrations(dsn=dsn, gold_schema="gold", version="v2")
@@ -76,10 +78,21 @@ def sync_gold_v2_from_silver(
             _seed_governance(cur)
         conn.commit()
 
-        abdm_maps = _load_abdm_from_silver(conn, silver_abdm_schema=silver_abdm_schema)
+        abdm_maps = _load_abdm_from_silver(
+            conn,
+            silver_abdm_schema=silver_abdm_schema,
+            run_id=run_id,
+            artifact_uri=artifact_uri,
+        )
         if _table_exists(conn, "gold", "medicines"):
-            _load_onemg(conn, onemg_dsn or dsn, abdm_maps)
-        hospital_loaded = _load_hospital_from_silver(conn, abdm_maps, silver_hospital_schema=silver_hospital_schema)
+            _load_onemg(conn, onemg_dsn or dsn, abdm_maps, run_id=run_id, artifact_uri=artifact_uri)
+        hospital_loaded = _load_hospital_from_silver(
+            conn,
+            abdm_maps,
+            silver_hospital_schema=silver_hospital_schema,
+            run_id=run_id,
+            artifact_uri=artifact_uri,
+        )
         metrics = compute_gold_v2_quality_metrics(conn)
 
     cache_invalidated = _bump_cache_epoch_after_gold_publish()

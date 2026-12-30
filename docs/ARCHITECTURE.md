@@ -16,7 +16,7 @@ flowchart TB
     end
 
     subgraph Bronze["2. Bronze Layer (Immutable Snapshots)"]
-        R2["Cloudflare R2 (partitions/, abdm/raw/, hospital/raw/)"]
+        R2["Cloudflare R2 (partitions/, abdm/raw/snapshots/<run_id>/, hospital/raw/)"]
     end
 
     subgraph Silver["3. Silver Layer (dlt + Quality Gates)"]
@@ -25,7 +25,7 @@ flowchart TB
         SVHS["silver_hospital.* (per-tenant dlt + quarantine)"]
     end
 
-    subgraph Gold["4. Gold v2 Layer (PostgreSQL 0005..0012.sql)"]
+    subgraph Gold["4. Gold v2 Layer (PostgreSQL 0005..0015.sql)"]
         CAN["Canonical Entities (ingredients, clinical_drugs, branded_drugs, presentations)"]
         PROV["Provenance & Crosswalk (sources, source_medicine_records, canonical_crosswalk)"]
         CLIN["Clinical Advisories (uses, warnings, side_effects, interactions, safety_advice)"]
@@ -33,7 +33,7 @@ flowchart TB
     end
 
     subgraph Intelligence["5. Medicine Intelligence Core (pharma-intelligence-core)"]
-        SE["Search Engine (Exact -> Alias -> Trigram GIN)"]
+        SE["Search Engine (fn_search_candidate_presentations -> Light Rank -> Hydrate)"]
         RE["Relationship & Substitute Engine"]
         CR["Clinical Rules Engine (Allergy, Organ, Pregnancy, DDI)"]
         TF["Trust, Crosswalk & Freshness Engine"]
@@ -42,7 +42,7 @@ flowchart TB
 
     subgraph Interfaces["6. Serving & AI Interfaces"]
         API["pharma-rest-api-py (FastAPI /v1/...)"]
-        MCP["pharma-mcp-server-v2-py (23 Tools, 4 Resources)"]
+        MCP["pharma-mcp-server-v2-py (22 Tools, 4 Resources)"]
         HOST["pharma-ai-host-v2-py / Gemini / Claude"]
     end
 
@@ -113,12 +113,13 @@ flowchart LR
     PR --> HF --> HPS
 ```
 
-- **Migrations (`0005`–`0012.sql`):**
+- **Migrations (`0005`–`0015.sql`):**
   - `0005`: Versioning, `tenants`, `tenant_memberships`, `tenant_settings`, `sources`, `source_policies`, `tenant_source_entitlements`, `ingestion_batches`, `source_medicine_records`.
   - `0006`: `dose_forms`, `routes_of_administration`, `brand_families`, `parties`, `ingredients`, `clinical_drugs`, `clinical_drug_ingredients`, `clinical_drug_routes`, `branded_drugs`, `presentations`, `canonical_crosswalk`, `entity_aliases`.
   - `0007`: `presentation_images`, `source_offers`, `clinical_drug_uses`, `warnings`, `side_effects`, `food_interactions`, `drug_interactions`, `safety_advice`, `ingredient_interactions`, `ingredient_safety_advice`.
   - `0008`: `hospital_formulary`, `hospital_pricing_stock`, `hospital_aliases` + presentation consistency triggers.
   - `0009`–`0012`: Ownership/audit triggers (`audit_events`, `medicine_audit_log`, `crosswalk_history`), `FORCE ROW LEVEL SECURITY` policies, unified read views (`v_unified_medicines`, `v_composition_candidates`), and least-privilege grants.
+  - `0013`–`0015`: Scale GIN/partial B-tree indexes, least-privilege `pharma_api_ro` (`LOGIN NOSUPERUSER NOBYPASSRLS`) inheriting `app_reader`, `idx_hospital_formulary_local_name_trgm`, and hardened `SECURITY DEFINER SET search_path = pg_catalog` candidate search (`fn_search_candidate_presentations`) with source-entitlement checks.
 
 ---
 
@@ -151,8 +152,8 @@ sequenceDiagram
 
 | Layer | Directory | Responsibilities |
 | :--- | :--- | :--- |
-| **Data Pipeline** | `pharma-dagster-pipeline/` | Bronze R2/Postgres ingestion, `dlt` Silver normalization (`pharma.*`, `silver_abdm.*`, `silver_hospital.*`), Gold v2 migrations & sync, quality checks, replay CLI (`gold/ops_replay.py`). |
-| **Intelligence Core** | `pharma-intelligence-core/` | Search ranking, substitute policies, clinical safety & DDI rules, ABDM/Snowstorm hybrid clients, Redis epoch caching, JWT/API-key/RBAC security, `p50`/`p95`/alert telemetry. |
+| **Data Pipeline** | `pharma-dagster-pipeline/` | Bronze R2/Postgres ingestion, `dlt` Silver normalization (`pharma.*`, `silver_abdm.*`, `silver_hospital.*`), Gold v2 migrations (`0005`–`0015.sql`) & builders (`gold/builders/`), quality checks, replay CLI (`gold/ops_replay.py`). |
+| **Intelligence Core** | `pharma-intelligence-core/` | 3-step search ranking (`search_queries.py`), bounded (`LIMIT 10`) provenance rollup (`provenance_queries.py`), substitute policies, clinical safety & DDI rules, ABDM/Snowstorm hybrid clients + optional `AbdmLivePersister`, Redis epoch caching, JWT/API-key/RBAC security, `p50`/`p95`/alert telemetry. |
 | **REST API** | `pharma-rest-api-py/` | FastAPI `/v1/...` endpoints (medicines, clinical drugs, discovery, clinical safety, terminology, hospital formulary, audit, `/v1/metrics`), sliding-window rate limiting, disabled `/docs`/`/redoc`/`/openapi.json`. |
-| **MCP Server** | `pharma-mcp-server-v2-py/` | 23 read/CDS/terminology/hospital/governance tools + 4 resources, `stdio` & JWT-secured Streamable HTTP, embedded anti-hallucination `instructions`. |
+| **MCP Server** | `pharma-mcp-server-v2-py/` | 22 tools (21 core + 1 conditional governance tool) + 4 resources, `stdio` & JWT-secured Streamable HTTP, embedded anti-hallucination `instructions`. |
 | **AI Host** | `pharma-ai-host-v2-py/` | Gemini `temperature=0.0` agent, SQLite persistent chat threads, `stdio` env scrubbing, UUID redaction, mandatory `Source Information` + `Confidence` verification. |

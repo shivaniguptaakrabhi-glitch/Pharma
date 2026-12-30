@@ -384,3 +384,83 @@ def test_text_ddi_uses_word_boundaries_and_marks_candidate_tier() -> None:
     assert matched[0]["is_candidate_match"] is True
     assert matched[0]["requires_clinical_review"] is True
 
+
+def test_composition_search_generates_denominator_aware_sql() -> None:
+    from pharma_core.repository import GoldV2Repository
+
+    captured: list[tuple[str, list]] = []
+
+    class _FakeDb:
+        def query(self, sql, params=(), *, tenant_id=None, user_subject=None):
+            captured.append((sql, list(params)))
+            if "FROM gold.ingredients" in sql:
+                return [{"id": "11111111-1111-1111-1111-111111111111"}]
+            return []
+
+    repo = GoldV2Repository(_FakeDb())  # type: ignore[arg-type]
+    repo.search_medicines_by_composition(
+        tenant_id=TENANT_A,
+        user_subject=USER_A,
+        ingredients=[
+            {
+                "identifier": "paracetamol",
+                "strength_value": 125,
+                "strength_unit": "mg",
+                "denominator_value": 5,
+                "denominator_unit": "mL",
+            }
+        ],
+    )
+    main_sql, main_params = captured[-1]
+    assert "cdi_st.denominator_unit" in main_sql
+    assert "cdi_st.denominator_value" in main_sql
+    assert "ml" in main_params
+
+    captured.clear()
+    repo.search_medicines_by_composition(
+        tenant_id=TENANT_A,
+        user_subject=USER_A,
+        ingredients=[{"identifier": "paracetamol", "strength_mg": 500}],
+    )
+    solid_sql, _ = captured[-1]
+    assert "cdi_st.denominator_unit IS NULL" in solid_sql
+
+
+def test_fetch_rolled_up_provenance_uses_bounded_limit_10_batch() -> None:
+    """Verify rolled-up provenance uses bounded deterministic LIMIT 10 subqueries in one batched UNNEST query."""
+    from pharma_core.repository import GoldV2Repository
+
+    captured: list[tuple[str, list]] = []
+
+    class _FakeDb:
+        def query(self, sql, params=(), *, tenant_id=None, user_subject=None):
+            captured.append((sql, list(params)))
+            if "FROM UNNEST" in sql:
+                return [
+                    {
+                        "clinical_drug_id": "11111111-1111-1111-1111-111111111111",
+                        "abdm_brand_sctids": ["998877665544332211"],
+                        "tata_1mg_ids": ["1mg_1", "1mg_2"],
+                        "hospital_local_drug_codes": ["HOSP-1"],
+                    }
+                ]
+            return []
+
+    repo = GoldV2Repository(_FakeDb())  # type: ignore[arg-type]
+    out = repo.fetch_rolled_up_provenance(
+        tenant_id=TENANT_A,
+        user_subject=USER_A,
+        clinical_drug_ids=["11111111-1111-1111-1111-111111111111"],
+    )
+    assert out["by_clinical_drug"]["11111111-1111-1111-1111-111111111111"]["tata_1mg_ids"] == ["1mg_1", "1mg_2"]
+    rollup_sql, rollup_params = captured[-1]
+    assert "FROM UNNEST(%s::uuid[]) AS c(cid)" in rollup_sql
+    assert rollup_sql.count("LIMIT 10") == 3
+    assert "ORDER BY bd.abdm_brand_sctid::text ASC" in rollup_sql
+    assert "ORDER BY so.legacy_medicine_id ASC" in rollup_sql
+    assert "ORDER BY hl.local_drug_code ASC" in rollup_sql
+    assert "gold.fn_can_access_source(so.source_id, so.data_classification)" in rollup_sql
+    assert "hf.tenant_id = %s::uuid" in rollup_sql
+    assert "ARRAY_AGG" not in rollup_sql
+    assert rollup_params[0] == TENANT_A
+

@@ -1,6 +1,7 @@
 """Pharma Gold v2 Standalone Medicine Intelligence Core package."""
 
 from pharma_core.abdm_client import AbdmHybridClient, AbdmLiveResult
+from pharma_core.abdm_persistence import AbdmLivePersister
 from pharma_core.audit import emit_core_audit_event
 from pharma_core.cache import (
     CacheResult,
@@ -17,6 +18,7 @@ from pharma_core.context import (
     assert_safe_identifier,
     create_pg_pool,
     create_redis_client,
+    create_writeback_pg_pool,
     load_core_config,
     load_local_env,
     parse_api_keys,
@@ -59,6 +61,7 @@ from pharma_core.trust_freshness import annotate_collection, annotate_trust_meta
 __all__ = [
     "ALL_RELATIONSHIP_TYPES",
     "AbdmHybridClient",
+    "AbdmLivePersister",
     "AbdmLiveResult",
     "ApiKeyEntry",
     "AppError",

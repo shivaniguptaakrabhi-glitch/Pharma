@@ -387,7 +387,11 @@ def create_mcp_server(config: McpV2Config, client: PharmaRestApiClient) -> FastM
     @mcp.tool(
         name="search_by_composition",
         title="Search by Multi-Ingredient Composition",
-        description="Find medicines matching a salt combination, e.g. [{'identifier': 'ibuprofen', 'strength_mg': 400}, {'identifier': 'paracetamol', 'strength_mg': 325}].",
+        description=(
+            "Find medicines matching a salt combination, e.g. [{'identifier': 'ibuprofen', 'strength_mg': 400}, "
+            "{'identifier': 'paracetamol', 'strength_mg': 325}] or concentration-based liquids "
+            "[{'identifier': 'paracetamol', 'strength_value': 125, 'strength_unit': 'mg', 'denominator_value': 5, 'denominator_unit': 'ml'}]."
+        ),
         annotations=_READ_ONLY,
     )
     async def search_by_composition(

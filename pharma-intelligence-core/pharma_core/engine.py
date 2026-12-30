@@ -9,6 +9,7 @@ import time
 from typing import Any, Callable, Sequence
 
 from pharma_core.abdm_client import AbdmHybridClient
+from pharma_core.abdm_persistence import AbdmLivePersister
 from pharma_core.audit import emit_core_audit_event
 from pharma_core.cache import RedisCacheManager, compute_entitlement_fingerprint, compute_safe_ttl
 from pharma_core.clinical_rules import ClinicalRulesEngine
@@ -62,17 +63,28 @@ class MedicineIntelligenceEngine:
         *,
         config: CoreConfig,
         abdm_client: AbdmHybridClient | None = None,
+        abdm_persister: AbdmLivePersister | None = None,
         snowstorm_client: SnowstormClient | None = None,
     ) -> None:
         self.repo = repo
         self.cache = cache
         self.config = config
         self.abdm = abdm_client or AbdmHybridClient(config, cache)
+        self.abdm_persister = abdm_persister
         self.snowstorm = snowstorm_client or SnowstormClient(config, cache)
         self.search_engine = SearchIntelligenceEngine(
-            repo, self.abdm, fuzzy_threshold=config.fuzzy_similarity_threshold
+            repo,
+            self.abdm,
+            fuzzy_threshold=config.fuzzy_similarity_threshold,
+            abdm_persister=self.abdm_persister,
+            cache=cache,
         )
-        self.relationship_engine = RelationshipIntelligenceEngine(repo, self.abdm)
+        self.relationship_engine = RelationshipIntelligenceEngine(
+            repo,
+            self.abdm,
+            abdm_persister=self.abdm_persister,
+            cache=cache,
+        )
         self.clinical_rules = ClinicalRulesEngine(repo)
         self.metrics = CoreMetricsCollector()
 
@@ -87,6 +99,7 @@ class MedicineIntelligenceEngine:
             **db_status,
             "redis": redis_state,
             "abdm_hybrid_enabled": self.abdm.enabled,
+            "abdm_writeback_enabled": bool(self.abdm_persister and self.abdm_persister.enabled),
         }
 
     def _enrich_payload_provenance(self, ctx: RequestContext, payload: dict[str, Any]) -> dict[str, Any]:
@@ -269,8 +282,14 @@ class MedicineIntelligenceEngine:
                     degraded = True
 
             safe_data = to_json_safe(loader(snapshot))
+            transient_abdm_unavailable = bool(
+                isinstance(safe_data, dict)
+                and safe_data.pop("_abdm_transient_unavailable", False)
+            )
+            if transient_abdm_unavailable and safe_data == {}:
+                safe_data = None
             if safe_data is None and negative_cache:
-                if not degraded and cache_key is not None:
+                if not degraded and not transient_abdm_unavailable and cache_key is not None:
                     neg_ttl = compute_safe_ttl(
                         min(self.cache.negative_ttl_sec, max_ttl_sec or self.cache.negative_ttl_sec),
                         tenant_ttl_hours=tenant_ttl_hours,
@@ -287,8 +306,14 @@ class MedicineIntelligenceEngine:
                     tenant_ttl_hours=tenant_ttl_hours,
                     iso_expiries=self._collect_expiries(snapshot, safe_data),
                 )
-                abdm_status = (safe_data.get("abdm_hybrid") or {}).get("status") if isinstance(safe_data, dict) else None
-                if abdm_status == "unavailable":
+                abdm_status = None
+                if isinstance(safe_data, dict):
+                    abdm_status = (
+                        (safe_data.get("abdm_hybrid") or {}).get("status")
+                        or safe_data.get("abdm_live_status")
+                        or ("ok" if safe_data.get("live_fallback") else None)
+                    )
+                if abdm_status == "unavailable" or transient_abdm_unavailable:
                     ttl = 0
                 elif abdm_status == "ok":
                     ttl = min(ttl, self.config.abdm_live_cache_ttl_sec)
@@ -307,9 +332,10 @@ class MedicineIntelligenceEngine:
                 and isinstance(result_payload, dict)
                 and not (result_payload.get("items") or [])
             )
-            abdm_live_called = (
-                isinstance(result_payload, dict)
-                and (result_payload.get("abdm_hybrid") or {}).get("status") == "ok"
+            abdm_live_called = isinstance(result_payload, dict) and (
+                (result_payload.get("abdm_hybrid") or {}).get("status") == "ok"
+                or result_payload.get("abdm_live_status") == "ok"
+                or bool(result_payload.get("live_fallback"))
             )
             self.metrics.record_operation(
                 operation=endpoint,
@@ -489,7 +515,14 @@ class MedicineIntelligenceEngine:
             if allow_live and clean_id.isdigit() and 6 <= len(clean_id) <= 18:
                 live = self.abdm.search_drugs(sctid=clean_id, limit=1)
                 if live.items:
-                    return live.items[0]
+                    items_out = live.items
+                    if self.abdm_persister is not None and self.abdm_persister.enabled:
+                        items_out, persisted_count = self.abdm_persister.persist_items(items_out)
+                        if persisted_count > 0:
+                            self.cache.bump_catalog_epoch()
+                    return items_out[0]
+                if live.status == "unavailable":
+                    return {"_abdm_transient_unavailable": True}
             return None
 
         return self._run_cached(

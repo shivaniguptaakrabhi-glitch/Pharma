@@ -35,7 +35,8 @@ This document records the core technical decisions across the entire **Pharma Pl
 
 ### 2.2 Tenant-Isolated Hospital Zone with `FORCE ROW LEVEL SECURITY`
 - **Decision:** Link hospital formulary items to canonical `clinical_drugs` / `presentations`, while isolating `local_drug_code`, `formulary_status`, `mrp`, `procurement_cost`, `stock_qty`, and `hospital_aliases` behind `tenant_id` + PostgreSQL RLS (`0010_v2_rls_policies.sql`).
-- **Production Requirement:** REST API connections must use a **non-superuser** PostgreSQL role because superusers bypass `FORCE ROW LEVEL SECURITY`.
+- **Production Requirement:** REST API connections must use the dedicated non-superuser, `NOBYPASSRLS` login role **`pharma_api_ro`** (`0014_v2_api_login_role.sql`) inheriting non-login group role `app_reader`, verified at startup (`verify_db_role_and_rls`). Read-only mode alone never suffices because PostgreSQL superusers bypass `FORCE ROW LEVEL SECURITY`.
+- **Hardened Candidate Pre-Filter (`0015`):** `fn_search_candidate_presentations` runs as `SECURITY DEFINER SET search_path = pg_catalog` (schema-qualifying `pg_trgm`) and enforces tenant session validation plus source entitlements on every branch (`presentations`, `source_offers`, `hospital_formulary`, `hospital_aliases`, `entity_aliases`).
 
 ---
 
@@ -45,8 +46,8 @@ This document records the core technical decisions across the entire **Pharma Pl
 - **Decision:** Centralize all search, substitute, clinical safety, trust/freshness, caching, and security logic in `pharma_core` rather than duplicating business logic across REST and MCP.
 - **Rationale:** Both `pharma-rest-api-py` and `pharma-mcp-server-v2-py` share identical authorization, clinical rules, and provenance behavior.
 
-### 3.2 Two-Stage Materialized Search & O(1) Redis Epoch Invalidation
-- **Decision:** Use a two-stage `MATERIALIZED` candidate CTE in `repository.py` for fast trigram/exact filtering, and key Redis caches by tenant + entitlement fingerprint + epoch counter (`INCR` for O(1) invalidation instead of `KEYS`/`SCAN`), falling back safely when Redis is unavailable.
+### 3.2 Three-Step Search, Bounded Provenance Rollup & O(1) Redis Epoch Invalidation
+- **Decision:** Execute search in three steps inside `search_queries.py`: (1) pre-filter `<= 500` authorized `presentation_id`s via `fn_search_candidate_presentations`, (2) rank and paginate against lightweight base tables, and (3) hydrate only the winning `<= limit` rows from `api_medicines`, followed by bounded (`LIMIT 10` per source, `hosp_links AS MATERIALIZED`) provenance enrichment in `provenance_queries.py`. Key Redis caches by tenant + entitlement fingerprint + epoch counter (`INCR` for O(1) invalidation instead of `KEYS`/`SCAN`), falling back safely when Redis is unavailable. Optional live ABDM write-back (`AbdmLivePersister` in `abdm_persistence.py`) uses a separate writer DSN and never uses `pharma_api_ro`.
 
 ### 3.3 Hardened Production REST API (`pharma-rest-api-py`)
 - **Decision:** Disable `/docs`, `/redoc`, and `/openapi.json` (`docs_url=None`, `redoc_url=None`, `openapi_url=None`); enforce HS256 JWT and constant-time (`hmac.compare_digest`) API-key verification, RBAC (`reader`/`analyst`/`admin`), sliding-window rate limiting, `Cache-Control: no-store`, and `/v1/metrics` (`p50`, `p95`, `zero_result_rate`, alerts).

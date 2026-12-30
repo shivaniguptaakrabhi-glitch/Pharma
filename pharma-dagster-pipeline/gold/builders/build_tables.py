@@ -308,20 +308,39 @@ def ensure_api_readonly_role(
             if not exists:
                 if resolved_password:
                     cur.execute(
-                        sql.SQL("CREATE ROLE {r} WITH LOGIN PASSWORD {pw}").format(
+                        sql.SQL(
+                            "CREATE ROLE {r} WITH LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD {pw}"
+                        ).format(
                             r=sql.Identifier(role_name),
                             pw=sql.Literal(resolved_password),
                         )
                     )
                 else:
-                    cur.execute(sql.SQL("CREATE ROLE {r} WITH LOGIN").format(r=sql.Identifier(role_name)))
-            elif resolved_password:
-                cur.execute(
-                    sql.SQL("ALTER ROLE {r} WITH LOGIN PASSWORD {pw}").format(
-                        r=sql.Identifier(role_name),
-                        pw=sql.Literal(resolved_password),
+                    cur.execute(
+                        sql.SQL(
+                            "CREATE ROLE {r} WITH LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS"
+                        ).format(r=sql.Identifier(role_name))
                     )
-                )
+            else:
+                if resolved_password:
+                    cur.execute(
+                        sql.SQL(
+                            "ALTER ROLE {r} WITH LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD {pw}"
+                        ).format(
+                            r=sql.Identifier(role_name),
+                            pw=sql.Literal(resolved_password),
+                        )
+                    )
+                else:
+                    cur.execute(
+                        sql.SQL(
+                            "ALTER ROLE {r} WITH LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS"
+                        ).format(r=sql.Identifier(role_name))
+                    )
+
+            cur.execute("SELECT 1 FROM pg_roles WHERE rolname = 'app_reader'")
+            if cur.fetchone():
+                cur.execute(sql.SQL("GRANT app_reader TO {r}").format(r=sql.Identifier(role_name)))
 
             cur.execute(sql.SQL("CREATE SCHEMA IF NOT EXISTS {g}").format(g=sql.Identifier(gold_schema)))
             cur.execute(

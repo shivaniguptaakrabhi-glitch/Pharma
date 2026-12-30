@@ -109,10 +109,10 @@ def test_hospital_silver_normalizes_and_validates() -> None:
 
 def test_gold_v2_migrations_and_matching_helpers() -> None:
     v2_files = [p.name for p in list_migration_files(version="v2")]
-    assert len(v2_files) == 9
+    assert len(v2_files) == 11
     assert v2_files[0].startswith("0005_")
-    assert v2_files[-1].startswith("0013_")
-    assert len(list_migration_files(version="all")) == 13
+    assert v2_files[-1].startswith("0015_")
+    assert len(list_migration_files(version="all")) == 15
 
     assert _base_substance("Paracetamol IP") == "paracetamol"
     assert _form_family("Oral Tablet") == "tablet"

@@ -1,13 +1,13 @@
 # Pharma Gold v2 — Bronze-to-Gold Replay & Rollback Runbook
 
-This runbook covers deterministic replay, quarantine recovery, and rollback procedures for the unified **Tata 1mg + ABDM + Hospital** pipeline (`Pharma-dagster`).
+This runbook covers deterministic replay, quarantine recovery, and rollback procedures for the unified **Tata 1mg + ABDM + Hospital** pipeline (`pharma-dagster-pipeline`).
 
 ---
 
 ## 1. Check Pipeline Health, Auto-Link Rate & Alerts
 
 ```powershell
-cd "d:\web scraping\Pharma-dagster"
+cd "d:\web scraping\pharma-dagster-pipeline"
 python -m gold.ops_replay status
 ```
 
@@ -25,7 +25,7 @@ GET /v1/metrics   (analyst/admin JWT)
 
 ## 2. Deterministic Bronze → Silver → Gold Replay
 
-Because Bronze snapshots in R2 (`partitions/part_XX.json`, `abdm/raw/`, `hospital/raw/<tenant>/`) are immutable and Silver/Gold loads are hash-guarded and idempotent:
+Because Bronze snapshots in R2 (`partitions/part_XX.json`, immutable `abdm/raw/snapshots/<run_id>/` + `manifest.json` alongside latest `abdm/raw/`, `hospital/raw/<tenant>/`) are preserved and Silver/Gold loads are hash-guarded and idempotent:
 
 ### A. Replay a Tata 1mg Shard
 1. In Dagster UI, materialize `silver_postgres_medicines` for the affected partition (`part_01`..`part_10`).
@@ -67,3 +67,5 @@ When `max_error_rate` (default `0.05`) trips, **no business tables are committed
    ```text
    POST /v1/cache/invalidate  {"scope": "global"}   (admin JWT)
    ```
+
+4. **ABDM Live Write-Back Isolation:** When live ABDM persistence is enabled (`ABDM_WRITEBACK_DATABASE_URL` + `ABDM_WRITEBACK_ENABLED=true`, `ABDM_LIVE_AUTO_APPROVE=false` by default), writes run through an isolated writer pool (`AbdmLivePersister`), keeping `pharma_api_ro` (`default_transaction_read_only=on`) strictly read-only.

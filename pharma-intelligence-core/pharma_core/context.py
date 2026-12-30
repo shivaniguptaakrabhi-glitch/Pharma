@@ -139,6 +139,9 @@ class CoreConfig:
     abdm_timeout_sec: float
     abdm_live_cache_ttl_sec: int
     fuzzy_similarity_threshold: float
+    abdm_writeback_database_url: str | None = None
+    abdm_writeback_enabled: bool = False
+    abdm_live_auto_approve: bool = False
     snowstorm_enabled: bool = False
     snowstorm_base_url: str | None = None
     snowstorm_branch: str = "MAIN"
@@ -161,8 +164,13 @@ def load_core_config(env: Mapping[str, str] | None = None) -> CoreConfig:
     abdm_client_id = (src.get("ABDM_CLIENT_ID") or "").strip() or None
     abdm_client_secret = (src.get("ABDM_CLIENT_SECRET") or "").strip() or None
     abdm_api_key = (src.get("ABDM_API_KEY") or "").strip() or None
-    abdm_has_creds = bool(abdm_api_key or (abdm_client_id and abdm_client_secret))
+    abdm_has_creds = bool(abdm_api_key or (abdm_auth_url and abdm_client_id and abdm_client_secret))
     abdm_enabled = parse_bool(src.get("ABDM_API_ENABLED"), True) and bool(abdm_search_url) and abdm_has_creds
+    abdm_writeback_dsn = (
+        src.get("ABDM_WRITEBACK_DATABASE_URL") or src.get("GOLD_WRITER_DATABASE_URL") or ""
+    ).strip() or None
+    abdm_writeback_enabled = parse_bool(src.get("ABDM_WRITEBACK_ENABLED"), True) and bool(abdm_writeback_dsn)
+    abdm_live_auto_approve = parse_bool(src.get("ABDM_LIVE_AUTO_APPROVE"), False)
 
     snowstorm_base_url = (src.get("SNOWSTORM_BASE_URL") or "").strip().rstrip("/") or None
     snowstorm_allow_insecure = parse_bool(src.get("SNOWSTORM_ALLOW_INSECURE_HTTP"), False)
@@ -227,6 +235,9 @@ def load_core_config(env: Mapping[str, str] | None = None) -> CoreConfig:
         fuzzy_similarity_threshold=parse_float(
             src.get("FUZZY_SIMILARITY_THRESHOLD"), 0.22, 0.05, 0.95, "FUZZY_SIMILARITY_THRESHOLD"
         ),
+        abdm_writeback_database_url=abdm_writeback_dsn,
+        abdm_writeback_enabled=abdm_writeback_enabled,
+        abdm_live_auto_approve=abdm_live_auto_approve,
         snowstorm_enabled=snowstorm_enabled,
         snowstorm_base_url=snowstorm_base_url,
         snowstorm_branch=(src.get("SNOWSTORM_BRANCH") or "MAIN").strip() or "MAIN",
@@ -254,6 +265,26 @@ def create_pg_pool(config: CoreConfig) -> ConnectionPool:
         conninfo=config.database_url,
         min_size=config.pg_pool_min,
         max_size=max(config.pg_pool_min, config.pg_pool_max),
+        max_idle=config.pg_idle_timeout_ms / 1000.0,
+        timeout=config.pg_connection_timeout_sec,
+        kwargs=conn_kwargs,
+        open=True,
+    )
+
+
+def create_writeback_pg_pool(config: CoreConfig) -> ConnectionPool | None:
+    """Create a dedicated read-write pool for Gold v2 live ABDM write-back (never reuses app_reader)."""
+    if not config.abdm_writeback_enabled or not config.abdm_writeback_database_url:
+        return None
+    conn_kwargs: dict[str, str] = {
+        "options": f"-c statement_timeout={config.pg_statement_timeout_ms}"
+    }
+    if config.pg_ssl:
+        conn_kwargs["sslmode"] = "require"
+    return ConnectionPool(
+        conninfo=config.abdm_writeback_database_url,
+        min_size=1,
+        max_size=max(2, min(5, config.pg_pool_max)),
         max_idle=config.pg_idle_timeout_ms / 1000.0,
         timeout=config.pg_connection_timeout_sec,
         kwargs=conn_kwargs,

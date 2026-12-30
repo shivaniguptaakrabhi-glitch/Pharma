@@ -188,13 +188,106 @@ class ProvenanceQueriesMixin:
                 ing_id = found[0]["id"]
 
             resolved_ids.append(ing_id)
-            if item.get("strength_mg") is not None:
-                mg_val = Decimal(str(item["strength_mg"]))
+            raw_s_val = item.get("strength_value")
+            raw_s_unit = item.get("strength_unit")
+            raw_s_mg = item.get("strength_mg")
+            raw_d_val = item.get("denominator_value")
+            raw_d_unit = item.get("denominator_unit")
+
+            denom_unit = normalize_strength_unit(raw_d_unit) if raw_d_unit else None
+            denom_val = (
+                Decimal(str(raw_d_val))
+                if raw_d_val is not None
+                else (Decimal("1") if denom_unit else None)
+            )
+
+            if denom_unit is not None:
+                # Concentration matching (e.g. 125 mg / 5 ml or 125 mg / 1 ml)
+                if raw_s_val is not None:
+                    num_unit_raw = raw_s_unit or "mg"
+                    num_unit = normalize_strength_unit(num_unit_raw) or str(num_unit_raw).strip().lower()
+                    num_val = Decimal(str(raw_s_val))
+                    factor = mass_unit_factor_to_mg(num_unit)
+                    if factor is not None:
+                        num_val = num_val * factor
+                        num_unit = "mg"
+                elif raw_s_mg is not None:
+                    num_val = Decimal(str(raw_s_mg))
+                    num_unit = "mg"
+                else:
+                    num_val = None
+                    num_unit = None
+
+                conds = [
+                    "cdi_st.clinical_drug_id = cd.clinical_drug_id",
+                    "cdi_st.ingredient_id = %s::uuid",
+                    "LOWER(COALESCE(cdi_st.denominator_unit, '')) = LOWER(%s)",
+                    "cdi_st.denominator_value IS NOT NULL",
+                    "ABS(cdi_st.denominator_value - %s) <= GREATEST(0.001, %s * 0.01)",
+                ]
+                c_params: list[Any] = [ing_id, denom_unit, denom_val, denom_val]
+                if num_val is not None and num_unit:
+                    if num_unit == "mg":
+                        conds.append(
+                            """(
+                                (cdi_st.strength_mg IS NOT NULL AND ABS(cdi_st.strength_mg - %s) <= GREATEST(0.01, %s * 0.01))
+                                OR (
+                                    LOWER(COALESCE(cdi_st.normalized_unit, cdi_st.strength_unit, '')) = 'mg'
+                                    AND COALESCE(cdi_st.normalized_value, cdi_st.strength_value) IS NOT NULL
+                                    AND ABS(COALESCE(cdi_st.normalized_value, cdi_st.strength_value) - %s) <= GREATEST(0.01, %s * 0.01)
+                                )
+                            )"""
+                        )
+                        c_params.extend([num_val, num_val, num_val, num_val])
+                    else:
+                        conds.append(
+                            """(
+                                LOWER(COALESCE(cdi_st.normalized_unit, cdi_st.strength_unit, '')) = LOWER(%s)
+                                AND COALESCE(cdi_st.normalized_value, cdi_st.strength_value) IS NOT NULL
+                                AND ABS(COALESCE(cdi_st.normalized_value, cdi_st.strength_value) - %s) <= GREATEST(0.01, %s * 0.01)
+                            )"""
+                        )
+                        c_params.extend([num_unit, num_val, num_val])
+                strength_filters_sql.append(f"EXISTS (SELECT 1 FROM {self.g}.clinical_drug_ingredients cdi_st WHERE {' AND '.join(conds)})")
+                strength_params.extend(c_params)
+            elif raw_s_val is not None and raw_s_unit:
+                num_unit = normalize_strength_unit(raw_s_unit) or str(raw_s_unit).strip().lower()
+                num_val = Decimal(str(raw_s_val))
+                factor = mass_unit_factor_to_mg(num_unit)
+                if factor is not None:
+                    mg_val = num_val * factor
+                    strength_filters_sql.append(
+                        f"""EXISTS (
+                            SELECT 1 FROM {self.g}.clinical_drug_ingredients cdi_st
+                            WHERE cdi_st.clinical_drug_id = cd.clinical_drug_id
+                              AND cdi_st.ingredient_id = %s::uuid
+                              AND cdi_st.denominator_unit IS NULL
+                              AND cdi_st.strength_mg IS NOT NULL
+                              AND ABS(cdi_st.strength_mg - %s) <= GREATEST(0.01, %s * 0.01)
+                        )"""
+                    )
+                    strength_params.extend([ing_id, mg_val, mg_val])
+                else:
+                    strength_filters_sql.append(
+                        f"""EXISTS (
+                            SELECT 1 FROM {self.g}.clinical_drug_ingredients cdi_st
+                            WHERE cdi_st.clinical_drug_id = cd.clinical_drug_id
+                              AND cdi_st.ingredient_id = %s::uuid
+                              AND cdi_st.denominator_unit IS NULL
+                              AND LOWER(COALESCE(cdi_st.normalized_unit, cdi_st.strength_unit, '')) = LOWER(%s)
+                              AND COALESCE(cdi_st.normalized_value, cdi_st.strength_value) IS NOT NULL
+                              AND ABS(COALESCE(cdi_st.normalized_value, cdi_st.strength_value) - %s) <= GREATEST(0.01, %s * 0.01)
+                        )"""
+                    )
+                    strength_params.extend([ing_id, num_unit, num_val, num_val])
+            elif raw_s_mg is not None:
+                mg_val = Decimal(str(raw_s_mg))
                 strength_filters_sql.append(
                     f"""EXISTS (
                         SELECT 1 FROM {self.g}.clinical_drug_ingredients cdi_st
                         WHERE cdi_st.clinical_drug_id = cd.clinical_drug_id
                           AND cdi_st.ingredient_id = %s::uuid
+                          AND cdi_st.denominator_unit IS NULL
                           AND cdi_st.strength_mg IS NOT NULL
                           AND ABS(cdi_st.strength_mg - %s) <= GREATEST(0.01, %s * 0.01)
                     )"""
@@ -579,24 +672,52 @@ class ProvenanceQueriesMixin:
 
         rollup_rows = self._q(
             f"""
+            WITH
+            hosp_links AS MATERIALIZED (
+                SELECT p.clinical_drug_id, hf.local_drug_code
+                FROM {self.g}.hospital_formulary hf
+                JOIN {self.g}.presentations p ON p.presentation_id = hf.presentation_id
+                WHERE hf.tenant_id = %s::uuid
+                  AND hf.local_drug_code IS NOT NULL
+                  AND hf.presentation_id IS NOT NULL
+                  AND p.clinical_drug_id = ANY(%s::uuid[])
+            )
             SELECT
-                p.clinical_drug_id::text AS clinical_drug_id,
-                ARRAY_REMOVE(ARRAY_AGG(DISTINCT bd.abdm_brand_sctid::text), NULL) AS abdm_brand_sctids,
-                ARRAY_REMOVE(ARRAY_AGG(DISTINCT CASE WHEN s.source_code = 'tata_1mg' THEN so.legacy_medicine_id END), NULL) AS tata_1mg_ids,
-                ARRAY_REMOVE(ARRAY_AGG(DISTINCT hf.local_drug_code), NULL) AS hospital_local_drug_codes
-            FROM {self.g}.presentations p
-            LEFT JOIN {self.g}.branded_drugs bd ON bd.branded_drug_id = p.branded_drug_id
-            LEFT JOIN {self.g}.source_offers so
-              ON so.presentation_id = p.presentation_id
-             AND {self.g}.fn_can_access_source(so.source_id, so.data_classification)
-            LEFT JOIN {self.g}.sources s ON s.source_id = so.source_id
-            LEFT JOIN {self.g}.hospital_formulary hf
-              ON hf.presentation_id = p.presentation_id
-             AND hf.tenant_id = %s::uuid
-            WHERE p.clinical_drug_id = ANY(%s::uuid[])
-            GROUP BY p.clinical_drug_id
+                c.cid::text AS clinical_drug_id,
+                ARRAY(
+                    SELECT DISTINCT bd.abdm_brand_sctid::text
+                    FROM {self.g}.presentations p
+                    JOIN {self.g}.branded_drugs bd ON bd.branded_drug_id = p.branded_drug_id
+                    WHERE p.clinical_drug_id = c.cid
+                      AND p.branded_drug_id IS NOT NULL
+                      AND bd.abdm_brand_sctid IS NOT NULL
+                    ORDER BY bd.abdm_brand_sctid::text ASC
+                    LIMIT 10
+                ) AS abdm_brand_sctids,
+                ARRAY(
+                    SELECT so.legacy_medicine_id
+                    FROM {self.g}.presentations p
+                    JOIN {self.g}.source_offers so
+                      ON so.presentation_id = p.presentation_id
+                     AND {self.g}.fn_can_access_source(so.source_id, so.data_classification)
+                    JOIN {self.g}.sources s
+                      ON s.source_id = so.source_id
+                     AND s.source_code = 'tata_1mg'
+                    WHERE p.clinical_drug_id = c.cid
+                      AND so.legacy_medicine_id IS NOT NULL
+                    ORDER BY so.legacy_medicine_id ASC
+                    LIMIT 10
+                ) AS tata_1mg_ids,
+                ARRAY(
+                    SELECT hl.local_drug_code
+                    FROM hosp_links hl
+                    WHERE hl.clinical_drug_id = c.cid
+                    ORDER BY hl.local_drug_code ASC
+                    LIMIT 10
+                ) AS hospital_local_drug_codes
+            FROM UNNEST(%s::uuid[]) AS c(cid)
             """,
-            (tenant_id, valid_cids),
+            (tenant_id, valid_cids, valid_cids),
             tenant_id=tenant_id,
             user_subject=user_subject,
         )

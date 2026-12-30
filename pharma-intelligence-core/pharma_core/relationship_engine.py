@@ -6,6 +6,8 @@ from decimal import Decimal
 from typing import Any, Sequence
 
 from pharma_core.abdm_client import AbdmHybridClient
+from pharma_core.abdm_persistence import AbdmLivePersister
+from pharma_core.cache import RedisCacheManager
 from pharma_core.normalization import string_similarity
 from pharma_core.repository import GoldV2Repository
 from pharma_core.trust_freshness import annotate_collection
@@ -24,9 +26,18 @@ ALL_RELATIONSHIP_TYPES: tuple[str, ...] = (
 class RelationshipIntelligenceEngine:
     """Separates exact equivalents from strength/form/pack variants and maps brands to ABDM SCTIDs."""
 
-    def __init__(self, repo: GoldV2Repository, abdm_client: AbdmHybridClient) -> None:
+    def __init__(
+        self,
+        repo: GoldV2Repository,
+        abdm_client: AbdmHybridClient,
+        *,
+        abdm_persister: AbdmLivePersister | None = None,
+        cache: RedisCacheManager | None = None,
+    ) -> None:
         self._repo = repo
         self._abdm = abdm_client
+        self._abdm_persister = abdm_persister
+        self._cache = cache
 
     def resolve_candidates(
         self,
@@ -315,6 +326,10 @@ class RelationshipIntelligenceEngine:
             live = self._abdm.search_drugs(query=base_name, limit=5)
             abdm_status = live.status
             abdm_live_candidates = live.items
+            if abdm_live_candidates and self._abdm_persister is not None and self._abdm_persister.enabled:
+                abdm_live_candidates, persisted_count = self._abdm_persister.persist_items(abdm_live_candidates)
+                if persisted_count > 0 and self._cache is not None:
+                    self._cache.bump_catalog_epoch()
 
         return {
             "presentation_id": data["presentation_id"],

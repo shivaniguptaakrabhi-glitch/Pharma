@@ -12,7 +12,7 @@ Production FastAPI HTTP adapter backed by the standalone **`pharma-intelligence-
    - **Clinical Rules & Policy Engine:** Tiered equivalents vs. strength/form alternatives (`tenant_settings.candidate_matching_policy`), ABDM/SNOMED nomenclature mapping, and `POST /clinical/check-regimen` (duplicate salts + pairwise interactions + condition safety flags).
 
 2. **PostgreSQL v2 `FORCE RLS` + Tenant-Isolated Redis Cache:**
-   - Connects as non-superuser `app_reader` (`default_transaction_read_only=on`).
+   - Connects as non-superuser `pharma_api_ro` (`LOGIN NOSUPERUSER NOBYPASSRLS`, inheriting `app_reader` RLS policies with `default_transaction_read_only=on`), verified at startup. Optional live ABDM write-back (`AbdmLivePersister`) uses a separate `ABDM_WRITEBACK_DATABASE_URL` writer pool.
    - Transaction-local `app.current_tenant_id` & `app.current_user_subject`.
    - Every cached key is scoped by `tenant_id`, `tenant_epoch`, `catalog_epoch`, and `entitlement_fingerprint`, with TTL clamped to offer `fresh_until` and license/entitlement expiries, plus seamless fallback to PostgreSQL (`X-Cache: DEGRADED` or `BYPASS`).
 

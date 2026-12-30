@@ -46,19 +46,38 @@ class SearchMedicinesInput(BaseValidatorModel):
 class CompositionIngredientItem(BaseValidatorModel):
     identifier: str
     strength_mg: float | None = Field(default=None, gt=0)
+    strength_value: float | None = Field(default=None, gt=0)
+    strength_unit: str | None = None
+    denominator_value: float | None = Field(default=None, gt=0)
+    denominator_unit: str | None = None
 
     @field_validator("identifier", mode="before")
     @classmethod
     def _clean_ident(cls, v: str) -> str:
         return required_id(v, "ingredient identifier", 200)
 
-    @field_validator("strength_mg", mode="before")
+    @field_validator("strength_mg", "strength_value", "denominator_value", mode="before")
     @classmethod
     def _clean_strength(cls, v: Any) -> Any:
         if v is None or v == "":
             return None
         validate_numeric_str(str(v))
         return v
+
+    @field_validator("strength_unit", "denominator_unit", mode="before")
+    @classmethod
+    def _clean_units(cls, v: str | None) -> str | None:
+        return bounded_text(v, 32)
+
+    @model_validator(mode="after")
+    def _validate_concentration_fields(self) -> "CompositionIngredientItem":
+        if self.strength_unit is not None and self.strength_value is None:
+            raise ValueError("strength_value is required when strength_unit is provided.")
+        if self.denominator_value is not None and self.denominator_unit is None:
+            raise ValueError("denominator_unit is required when denominator_value is provided.")
+        if self.denominator_unit is not None and self.strength_value is None and self.strength_mg is None:
+            raise ValueError("strength_value or strength_mg is required when denominator_unit is provided.")
+        return self
 
 
 class CompositionSearchInput(BaseValidatorModel):

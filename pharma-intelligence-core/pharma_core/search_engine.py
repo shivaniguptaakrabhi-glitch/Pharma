@@ -6,9 +6,74 @@ from decimal import Decimal
 from typing import Any, Sequence
 
 from pharma_core.abdm_client import AbdmHybridClient
-from pharma_core.normalization import parse_search_query
+from pharma_core.abdm_persistence import AbdmLivePersister
+from pharma_core.cache import RedisCacheManager
+from pharma_core.normalization import DOSAGE_FORM_ALIASES, parse_search_query
 from pharma_core.repository import GoldV2Repository
 from pharma_core.trust_freshness import annotate_collection
+
+
+def _norm_form_token(val: str | None) -> str:
+    tokens = [t.strip(".,()/").lower() for t in str(val or "").split() if t.strip()]
+    for tok in reversed(tokens):
+        if tok in DOSAGE_FORM_ALIASES:
+            return DOSAGE_FORM_ALIASES[tok]
+    return str(val or "").strip().lower()
+
+
+def _filter_live_abdm_items(
+    items: list[dict[str, Any]],
+    *,
+    dosage_form: str | None,
+    availability_status: str | None,
+    prescription_required: bool | None,
+    parsed_strengths_mg: Sequence[Decimal] | None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str | None]:
+    """Enforce original search filters against live ABDM items; never present unverified mismatches as confirmed hits."""
+    if not items:
+        return [], [], None
+
+    if availability_status:
+        return [], list(items), "availability_unverified_in_abdm_live"
+
+    req_form = _norm_form_token(dosage_form) if dosage_form else None
+    matched: list[dict[str, Any]] = []
+    unverified: list[dict[str, Any]] = []
+
+    for item in items:
+        if req_form:
+            item_form_raw = str(item.get("dosage_form") or "").strip()
+            item_form_norm = _norm_form_token(item_form_raw) if item_form_raw else ""
+            item_name_norm = _norm_form_token(item.get("canonical_name") or item.get("presentation_name"))
+            if item_form_norm != req_form and item_name_norm != req_form and req_form not in item_form_raw.lower():
+                unverified.append(item)
+                continue
+
+        if prescription_required is not None:
+            if item.get("prescription_required") is not prescription_required:
+                unverified.append(item)
+                continue
+
+        if parsed_strengths_mg:
+            item_q = parse_search_query(str(item.get("canonical_name") or item.get("presentation_name") or ""))
+            if item_q.strengths_mg:
+                ok_strengths = all(
+                    any(
+                        abs(float(ist) - float(req_st)) <= max(0.01, float(req_st) * 0.01)
+                        for ist in item_q.strengths_mg
+                    )
+                    for req_st in parsed_strengths_mg
+                )
+                if not ok_strengths:
+                    unverified.append(item)
+                    continue
+
+        matched.append(item)
+
+    mismatch_reason = None
+    if not matched and unverified:
+        mismatch_reason = "filters_not_satisfied_by_abdm_live"
+    return matched, unverified, mismatch_reason
 
 
 def _should_query_abdm_live(
@@ -43,10 +108,14 @@ class SearchIntelligenceEngine:
         abdm_client: AbdmHybridClient,
         *,
         fuzzy_threshold: float = 0.22,
+        abdm_persister: AbdmLivePersister | None = None,
+        cache: RedisCacheManager | None = None,
     ) -> None:
         self._repo = repo
         self._abdm = abdm_client
         self._fuzzy_threshold = fuzzy_threshold
+        self._abdm_persister = abdm_persister
+        self._cache = cache
 
     def search_medicines(
         self,
@@ -105,14 +174,38 @@ class SearchIntelligenceEngine:
         ):
             parsed = parse_search_query(q)
             sctid = parsed.clean_text if parsed.is_numeric_sctid else None
-            live = self._abdm.search_drugs(query=None if sctid else (parsed.name_text or q), sctid=sctid, limit=limit)
-            abdm_meta = {
+            page_num = offset // max(1, limit)
+            live = self._abdm.search_drugs(
+                query=None if sctid else (parsed.name_text or q),
+                sctid=sctid,
+                limit=limit,
+                page=page_num,
+            )
+            items_out = live.items
+            persisted_count = 0
+            if items_out and self._abdm_persister is not None and self._abdm_persister.enabled:
+                items_out, persisted_count = self._abdm_persister.persist_items(items_out)
+                if persisted_count > 0 and self._cache is not None:
+                    self._cache.bump_catalog_epoch()
+            abdm_meta: dict[str, Any] = {
                 "live_queried": live.live_queried,
                 "status": live.status,
                 "detail": live.detail,
+                "persisted_count": persisted_count,
             }
-            if live.items:
-                local_res["items"] = live.items
+            filtered_items, unverified_items, filter_reason = _filter_live_abdm_items(
+                items_out,
+                dosage_form=dosage_form,
+                availability_status=availability_status,
+                prescription_required=prescription_required,
+                parsed_strengths_mg=parsed.strengths_mg,
+            )
+            if unverified_items:
+                abdm_meta["unverified_candidates"] = unverified_items
+            if filter_reason:
+                abdm_meta["filter_mismatch_reason"] = filter_reason
+            if filtered_items:
+                local_res["items"] = filtered_items
                 local_res["has_more"] = False
 
         annotated = annotate_collection(local_res)

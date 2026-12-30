@@ -17,6 +17,8 @@ from gold.builders.v2_common import (
     SOURCE_ONEMG_ID,
     _NS,
     _base_substance,
+    _complete_ingestion_batch,
+    _create_ingestion_batch,
     _db_name_from_dsn,
     _executemany_batched,
     _match_abdm_clinical_drug,
@@ -30,7 +32,15 @@ from gold.builders.v2_common import (
 logger = logging.getLogger(__name__)
 
 
-def _load_onemg(target_conn: psycopg.Connection, onemg_dsn: str, abdm_maps: dict[str, Any]) -> None:
+def _load_onemg(
+    target_conn: psycopg.Connection,
+    onemg_dsn: str,
+    abdm_maps: dict[str, Any],
+    *,
+    run_id: str | None = None,
+    source_version: str = "pharma_db_gold_v1",
+    artifact_uri: str | None = None,
+) -> None:
     """Load Tata 1mg (pharma_db.gold v1, 537 medicines with strength_mg) into Gold v2."""
     logger.info("Loading Tata 1mg (v1 gold) from %s ...", _db_name_from_dsn(onemg_dsn))
     dose_form_by_name = dict(abdm_maps["dose_form_by_name"])
@@ -41,6 +51,14 @@ def _load_onemg(target_conn: psycopg.Connection, onemg_dsn: str, abdm_maps: dict
     linked_abdm_count = 0
 
     with psycopg.connect(onemg_dsn) as src_conn, src_conn.cursor() as src, target_conn.cursor() as dst:
+        run_batch_id, _ = _create_ingestion_batch(
+            dst,
+            source_id=SOURCE_ONEMG_ID,
+            source_code="tata_1mg",
+            source_version=source_version,
+            run_id=run_id,
+            artifact_uri=artifact_uri,
+        )
         # 1. Parties (manufacturers & marketers)
         src.execute("SELECT medicine_id, party_role, party_name, address, pincode FROM gold.medicine_parties")
         mfr_by_med: dict[str, str] = {}
@@ -54,7 +72,7 @@ def _load_onemg(target_conn: psycopg.Connection, onemg_dsn: str, abdm_maps: dict
             if slug not in party_by_slug:
                 uid = str(uuid.uuid5(_NS, f"onemg:party:{slug}"))
                 party_by_slug[slug] = uid
-                new_parties.append((uid, clean, slug, addr, pin, SOURCE_ONEMG_ID, BATCH_ONEMG_ID))
+                new_parties.append((uid, clean, slug, addr, pin, SOURCE_ONEMG_ID, run_batch_id))
             if (role or "").lower() == "manufacturer":
                 mfr_by_med[med_id] = party_by_slug[slug]
             else:
@@ -89,7 +107,7 @@ def _load_onemg(target_conn: psycopg.Connection, onemg_dsn: str, abdm_maps: dict
             if use_slug not in ing_by_slug:
                 uid = str(uuid.uuid5(_NS, f"onemg:ingredient:{use_slug}"))
                 ing_by_slug[use_slug] = uid
-                new_ings.append((uid, clean, use_slug, SOURCE_ONEMG_ID, BATCH_ONEMG_ID))
+                new_ings.append((uid, clean, use_slug, SOURCE_ONEMG_ID, run_batch_id))
             ing_by_med[med_id].append((ing_by_slug[use_slug], ord_i, clean, s_raw, s_val, s_unit, s_mg))
         _executemany_batched(
             dst,
@@ -166,7 +184,7 @@ def _load_onemg(target_conn: psycopg.Connection, onemg_dsn: str, abdm_maps: dict
                 if df_key not in dose_form_by_name:
                     df_uid = str(uuid.uuid5(_NS, f"onemg:dose_form:{df_key}"))
                     dose_form_by_name[df_key] = df_uid
-                    new_dfs.append((df_uid, dosage_form.strip(), SOURCE_ONEMG_ID, BATCH_ONEMG_ID))
+                    new_dfs.append((df_uid, dosage_form.strip(), SOURCE_ONEMG_ID, run_batch_id))
                 else:
                     df_uid = dose_form_by_name[df_key]
 
@@ -197,6 +215,7 @@ def _load_onemg(target_conn: psycopg.Connection, onemg_dsn: str, abdm_maps: dict
                 med_name,
                 sctid_key=sctid_key,
                 abdm_cd_sctid_index=abdm_cd_sctid_index,
+                ing_sctids=sctid_list if len(sctid_list) == len(dedup_ings) else None,
             )
             if matched_abdm is not None:
                 cd_u = matched_abdm[0]
@@ -219,29 +238,29 @@ def _load_onemg(target_conn: psycopg.Connection, onemg_dsn: str, abdm_maps: dict
 
             if matched_abdm is None:
                 cd_rows.append(
-                    (cd_u, (gen_name or salt_comp or med_name or med_id).strip(), salt_comp, len(dedup_ings), df_uid, t_class, SOURCE_ONEMG_ID, BATCH_ONEMG_ID)
+                    (cd_u, (gen_name or salt_comp or med_name or med_id).strip(), salt_comp, len(dedup_ings), df_uid, t_class, SOURCE_ONEMG_ID, run_batch_id)
                 )
                 for idx, (ing_u, _ord, ing_name, s_raw, s_val, s_unit, s_mg) in enumerate(dedup_ings, start=1):
                     n_val, n_unit, calc_mg = _norm_unit(s_val, s_unit)
                     use_mg = float(s_mg) if s_mg is not None else calc_mg
                     cdi_rows.append(
-                        (cd_u, ing_u, idx, ing_name, s_raw, s_val, s_unit, use_mg, n_val, n_unit, SOURCE_ONEMG_ID, BATCH_ONEMG_ID)
+                        (cd_u, ing_u, idx, ing_name, s_raw, s_val, s_unit, use_mg, n_val, n_unit, SOURCE_ONEMG_ID, run_batch_id)
                     )
 
-            bd_rows.append((bd_u, cd_u, mfr_by_med.get(med_id), (brand_name or med_name or med_id).strip(), SOURCE_ONEMG_ID, BATCH_ONEMG_ID))
+            bd_rows.append((bd_u, cd_u, mfr_by_med.get(med_id), (brand_name or med_name or med_id).strip(), SOURCE_ONEMG_ID, run_batch_id))
             use_pack_qty = pack_qty if (pack_qty is not None and pack_unit) else None
             use_pack_unit = pack_unit if use_pack_qty is not None else None
             pres_rows.append(
-                (p_u, cd_u, bd_u, mfr_by_med.get(med_id), mkt_by_med.get(med_id), (med_name or med_id).strip(), use_pack_qty, use_pack_unit, pack_type, rx_req, SOURCE_ONEMG_ID, BATCH_ONEMG_ID)
+                (p_u, cd_u, bd_u, mfr_by_med.get(med_id), mkt_by_med.get(med_id), (med_name or med_id).strip(), use_pack_qty, use_pack_unit, pack_type, rx_req, SOURCE_ONEMG_ID, run_batch_id)
             )
             raw_h = r_hash or _sha256_row({"medicine_id": med_id, "name": med_name})
             cont_h = c_hash or _sha256_text(med_name or med_id)
-            smr_rows.append((smr_u, None, SOURCE_ONEMG_ID, med_id, "offer", BATCH_ONEMG_ID, "v1_537", src_url, raw_h, src_updated, fresh_until))
+            smr_rows.append((smr_u, None, SOURCE_ONEMG_ID, med_id, "offer", run_batch_id, source_version, src_url, raw_h, src_updated, fresh_until))
             cw_status = "pending_review" if (needs_snomed_review and matched_abdm is None) else "auto_approved"
-            cw_rows.append((cw_u, smr_u, None, SOURCE_ONEMG_ID, "presentation", p_u, cw_method, cw_conf, cw_status, BATCH_ONEMG_ID, raw_h))
+            cw_rows.append((cw_u, smr_u, None, SOURCE_ONEMG_ID, "presentation", p_u, cw_method, cw_conf, cw_status, run_batch_id, raw_h))
             offer_rows.append(
                 (
-                    off_u, smr_u, p_u, SOURCE_ONEMG_ID, BATCH_ONEMG_ID, med_id, (med_name or med_id).strip(),
+                    off_u, smr_u, p_u, SOURCE_ONEMG_ID, run_batch_id, med_id, (med_name or med_id).strip(),
                     salt_comp, src_url, mrp if (mrp is not None and mrp > 0) else None,
                     ppu if (ppu is not None and ppu > 0) else None, (curr or "INR"),
                     (avail or "unknown"), "commercial_licensed", fresh_until, "auto_verified",
@@ -268,11 +287,46 @@ def _load_onemg(target_conn: psycopg.Connection, onemg_dsn: str, abdm_maps: dict
                 ingredient_count, dose_form_id, therapeutic_role, source_id, batch_id
             )
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-            ON CONFLICT (clinical_drug_id) DO NOTHING
+            ON CONFLICT (clinical_drug_id) DO UPDATE SET
+                canonical_name = EXCLUDED.canonical_name,
+                salt_composition_display = EXCLUDED.salt_composition_display,
+                ingredient_count = EXCLUDED.ingredient_count,
+                dose_form_id = COALESCE(EXCLUDED.dose_form_id, gold.clinical_drugs.dose_form_id),
+                therapeutic_role = COALESCE(EXCLUDED.therapeutic_role, gold.clinical_drugs.therapeutic_role),
+                batch_id = EXCLUDED.batch_id
+            WHERE gold.clinical_drugs.source_id = EXCLUDED.source_id
+              AND (
+                  gold.clinical_drugs.canonical_name IS DISTINCT FROM EXCLUDED.canonical_name
+                  OR gold.clinical_drugs.salt_composition_display IS DISTINCT FROM EXCLUDED.salt_composition_display
+                  OR gold.clinical_drugs.ingredient_count IS DISTINCT FROM EXCLUDED.ingredient_count
+                  OR gold.clinical_drugs.dose_form_id IS DISTINCT FROM COALESCE(EXCLUDED.dose_form_id, gold.clinical_drugs.dose_form_id)
+              )
             """,
             cd_rows,
             "onemg.clinical_drugs",
         )
+        if cd_rows:
+            dst.execute(
+                "CREATE TEMP TABLE IF NOT EXISTS _tmp_onemg_cd (clinical_drug_id uuid PRIMARY KEY) ON COMMIT DROP"
+            )
+            dst.execute("TRUNCATE _tmp_onemg_cd")
+            _executemany_batched(
+                dst,
+                "INSERT INTO _tmp_onemg_cd (clinical_drug_id) VALUES (%s) ON CONFLICT DO NOTHING",
+                [(r[0],) for r in cd_rows],
+                "onemg.tmp_cd",
+            )
+            dst.execute(
+                "CREATE TEMP TABLE IF NOT EXISTS _tmp_onemg_cdi (clinical_drug_id uuid, ingredient_id uuid) ON COMMIT DROP"
+            )
+            dst.execute("TRUNCATE _tmp_onemg_cdi")
+            if cdi_rows:
+                _executemany_batched(
+                    dst,
+                    "INSERT INTO _tmp_onemg_cdi (clinical_drug_id, ingredient_id) VALUES (%s, %s)",
+                    [(r[0], r[1]) for r in cdi_rows],
+                    "onemg.tmp_cdi",
+                )
         _executemany_batched(
             dst,
             """
@@ -282,11 +336,40 @@ def _load_onemg(target_conn: psycopg.Connection, onemg_dsn: str, abdm_maps: dict
                 normalized_value, normalized_unit, source_id, batch_id
             )
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-            ON CONFLICT (clinical_drug_id, ingredient_id) DO NOTHING
+            ON CONFLICT (clinical_drug_id, ingredient_id) DO UPDATE SET
+                ingredient_order = EXCLUDED.ingredient_order,
+                ingredient_name = EXCLUDED.ingredient_name,
+                strength_raw = EXCLUDED.strength_raw,
+                strength_value = EXCLUDED.strength_value,
+                strength_unit = EXCLUDED.strength_unit,
+                strength_mg = EXCLUDED.strength_mg,
+                normalized_value = EXCLUDED.normalized_value,
+                normalized_unit = EXCLUDED.normalized_unit,
+                batch_id = EXCLUDED.batch_id
+            WHERE gold.clinical_drug_ingredients.source_id = EXCLUDED.source_id
+              AND (
+                  gold.clinical_drug_ingredients.ingredient_order IS DISTINCT FROM EXCLUDED.ingredient_order
+                  OR gold.clinical_drug_ingredients.ingredient_name IS DISTINCT FROM EXCLUDED.ingredient_name
+                  OR gold.clinical_drug_ingredients.strength_raw IS DISTINCT FROM EXCLUDED.strength_raw
+                  OR gold.clinical_drug_ingredients.strength_mg IS DISTINCT FROM EXCLUDED.strength_mg
+              )
             """,
             cdi_rows,
             "onemg.clinical_drug_ingredients",
         )
+        if cd_rows:
+            dst.execute(
+                """
+                DELETE FROM gold.clinical_drug_ingredients cdi
+                WHERE cdi.source_id = %s
+                  AND EXISTS (SELECT 1 FROM _tmp_onemg_cd c WHERE c.clinical_drug_id = cdi.clinical_drug_id)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM _tmp_onemg_cdi t
+                      WHERE t.clinical_drug_id = cdi.clinical_drug_id AND t.ingredient_id = cdi.ingredient_id
+                  )
+                """,
+                (SOURCE_ONEMG_ID,),
+            )
         _executemany_batched(
             dst,
             """
@@ -404,7 +487,7 @@ def _load_onemg(target_conn: psycopg.Connection, onemg_dsn: str, abdm_maps: dict
         for med_id, url, s3k, surl, lpath, is_p, ord_i in src.fetchall():
             p_u = pres_by_med.get(med_id)
             if p_u and url:
-                img_rows.append((p_u, url, s3k, surl, lpath, bool(is_p), max(1, int(ord_i or 1)), SOURCE_ONEMG_ID, BATCH_ONEMG_ID))
+                img_rows.append((p_u, url, s3k, surl, lpath, bool(is_p), max(1, int(ord_i or 1)), SOURCE_ONEMG_ID, run_batch_id))
         _executemany_batched(
             dst,
             """
@@ -433,7 +516,7 @@ def _load_onemg(target_conn: psycopg.Connection, onemg_dsn: str, abdm_maps: dict
             VALUES (%s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (clinical_drug_id, source_id, content_hash) DO NOTHING
             """,
-            [(cd_by_med[m], SOURCE_ONEMG_ID, BATCH_ONEMG_ID, max(1, int(o or 1)), t, _sha256_text(t.strip().lower()), rh or _sha256_text(t)) for m, o, t, rh in src.fetchall() if m in cd_by_med and t],
+            [(cd_by_med[m], SOURCE_ONEMG_ID, run_batch_id, max(1, int(o or 1)), t, _sha256_text(t.strip().lower()), rh or _sha256_text(t)) for m, o, t, rh in src.fetchall() if m in cd_by_med and t],
             "onemg.clinical_drug_uses",
         )
 
@@ -445,7 +528,7 @@ def _load_onemg(target_conn: psycopg.Connection, onemg_dsn: str, abdm_maps: dict
             VALUES (%s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (clinical_drug_id, source_id, content_hash) DO NOTHING
             """,
-            [(cd_by_med[m], SOURCE_ONEMG_ID, BATCH_ONEMG_ID, max(1, int(o or 1)), t, _sha256_text(t.strip().lower()), rh or _sha256_text(t)) for m, o, t, rh in src.fetchall() if m in cd_by_med and t],
+            [(cd_by_med[m], SOURCE_ONEMG_ID, run_batch_id, max(1, int(o or 1)), t, _sha256_text(t.strip().lower()), rh or _sha256_text(t)) for m, o, t, rh in src.fetchall() if m in cd_by_med and t],
             "onemg.clinical_drug_warnings",
         )
 
@@ -457,7 +540,7 @@ def _load_onemg(target_conn: psycopg.Connection, onemg_dsn: str, abdm_maps: dict
             VALUES (%s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (clinical_drug_id, source_id, content_hash) DO NOTHING
             """,
-            [(cd_by_med[m], SOURCE_ONEMG_ID, BATCH_ONEMG_ID, max(1, int(o or 1)), t, _sha256_text(t.strip().lower()), rh or _sha256_text(t)) for m, o, t, rh in src.fetchall() if m in cd_by_med and t],
+            [(cd_by_med[m], SOURCE_ONEMG_ID, run_batch_id, max(1, int(o or 1)), t, _sha256_text(t.strip().lower()), rh or _sha256_text(t)) for m, o, t, rh in src.fetchall() if m in cd_by_med and t],
             "onemg.clinical_drug_side_effects",
         )
 
@@ -469,7 +552,7 @@ def _load_onemg(target_conn: psycopg.Connection, onemg_dsn: str, abdm_maps: dict
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (clinical_drug_id, source_id, content_hash) DO NOTHING
             """,
-            [(cd_by_med[m], SOURCE_ONEMG_ID, BATCH_ONEMG_ID, f, sev, eff, adv, _sha256_text(f"{f}|{sev}|{eff}|{adv}".lower()), rh or _sha256_text(str(f))) for m, f, sev, eff, adv, rh in src.fetchall() if m in cd_by_med and f],
+            [(cd_by_med[m], SOURCE_ONEMG_ID, run_batch_id, f, sev, eff, adv, _sha256_text(f"{f}|{sev}|{eff}|{adv}".lower()), rh or _sha256_text(str(f))) for m, f, sev, eff, adv, rh in src.fetchall() if m in cd_by_med and f],
             "onemg.clinical_drug_food_interactions",
         )
 
@@ -481,7 +564,7 @@ def _load_onemg(target_conn: psycopg.Connection, onemg_dsn: str, abdm_maps: dict
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (clinical_drug_id, source_id, content_hash) DO NOTHING
             """,
-            [(cd_by_med[m], SOURCE_ONEMG_ID, BATCH_ONEMG_ID, max(1, int(o or 1)), d, sev, rt, eff, adv, _sha256_text(f"{d}|{sev}|{eff}|{adv}".lower()), rh or _sha256_text(str(d))) for m, o, d, sev, rt, eff, adv, rh in src.fetchall() if m in cd_by_med and d],
+            [(cd_by_med[m], SOURCE_ONEMG_ID, run_batch_id, max(1, int(o or 1)), d, sev, rt, eff, adv, _sha256_text(f"{d}|{sev}|{eff}|{adv}".lower()), rh or _sha256_text(str(d))) for m, o, d, sev, rt, eff, adv, rh in src.fetchall() if m in cd_by_med and d],
             "onemg.clinical_drug_interactions",
         )
 
@@ -496,7 +579,7 @@ def _load_onemg(target_conn: psycopg.Connection, onemg_dsn: str, abdm_maps: dict
             is_curr = key not in seen_current
             seen_current.add(key)
             ch = _sha256_text(f"{itype}|{st}|{desc}".lower())
-            safety_rows.append((cd_u, SOURCE_ONEMG_ID, BATCH_ONEMG_ID, itype.strip().lower(), st, desc, is_curr, json.dumps(add_d or {}), ch, rh or ch))
+            safety_rows.append((cd_u, SOURCE_ONEMG_ID, run_batch_id, itype.strip().lower(), st, desc, is_curr, json.dumps(add_d or {}), ch, rh or ch))
         _executemany_batched(
             dst,
             """
@@ -510,6 +593,7 @@ def _load_onemg(target_conn: psycopg.Connection, onemg_dsn: str, abdm_maps: dict
             safety_rows,
             "onemg.clinical_drug_safety_advice",
         )
+        _complete_ingestion_batch(dst, run_batch_id, len(meds))
         target_conn.commit()
 
 

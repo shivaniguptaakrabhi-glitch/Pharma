@@ -151,6 +151,32 @@ def test_all_medicine_intelligence_discovery_and_hospital_routes() -> None:
     assert comp.status_code == 200
     assert len(comp.json()["items"]) == 1
 
+    comp_conc = client.post(
+        "/medicines/search-by-composition",
+        json={
+            "ingredients": [
+                {
+                    "identifier": "paracetamol",
+                    "strength_value": 125,
+                    "strength_unit": "mg",
+                    "denominator_value": 5,
+                    "denominator_unit": "ml",
+                }
+            ],
+            "dosage_form": "Oral syrup",
+        },
+        headers=_headers_a(),
+    )
+    assert comp_conc.status_code == 200
+
+    # Invalid partial concentration payload (denominator_value without denominator_unit) must return 400
+    comp_bad = client.post(
+        "/medicines/search-by-composition",
+        json={"ingredients": [{"identifier": "paracetamol", "strength_value": 125, "strength_unit": "mg", "denominator_value": 5}]},
+        headers=_headers_a(),
+    )
+    assert comp_bad.status_code == 400
+
     assert client.get("/stats", headers=_headers_a()).status_code == 200
     assert client.get("/medicines/updated-since?since=2026-12-01T00:00:00Z", headers=_headers_a()).status_code == 200
     assert client.post("/medicines/batch", json={"presentation_ids": [PRES_1]}, headers=_headers_a()).status_code == 200

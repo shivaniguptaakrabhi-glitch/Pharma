@@ -6,6 +6,7 @@ from typing import Any
 
 from app.config import AppConfig, load_config
 from pharma_core.abdm_client import AbdmHybridClient
+from pharma_core.abdm_persistence import AbdmLivePersister
 from pharma_core.cache import RedisCacheManager
 from pharma_core.context import RequestContext
 from pharma_core.engine import MedicineIntelligenceEngine
@@ -67,10 +68,17 @@ class PharmaRestService:
         *,
         config: AppConfig | None = None,
         abdm_client: AbdmHybridClient | None = None,
+        abdm_persister: AbdmLivePersister | None = None,
         engine: MedicineIntelligenceEngine | None = None,
     ) -> None:
         cfg = config or load_config()
-        self.engine = engine or MedicineIntelligenceEngine(repo, cache, config=cfg, abdm_client=abdm_client)
+        self.engine = engine or MedicineIntelligenceEngine(
+            repo,
+            cache,
+            config=cfg,
+            abdm_client=abdm_client,
+            abdm_persister=abdm_persister,
+        )
 
     def readiness(self) -> dict[str, Any]:
         return self.engine.readiness()

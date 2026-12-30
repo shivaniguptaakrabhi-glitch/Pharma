@@ -60,6 +60,27 @@ def _normalize_abdm_record(raw: dict[str, Any]) -> dict[str, Any]:
     brand_name = raw.get("brandName") or brand_obj.get("name") or raw.get("brand_drug_name")
     dosage_form = raw.get("doseForm") or raw.get("dosageForm") or raw.get("dosage_form")
     manufacturer = raw.get("supplierName") or supplier_obj.get("name") or raw.get("manufacturer") or raw.get("manufacturer_name")
+    supplier_sctid = raw.get("supplierIdentifier") or supplier_obj.get("identifier")
+    license_status = raw.get("licenseStatus") or brand_obj.get("licenseStatus")
+
+    routes: list[str] = []
+    if isinstance(raw.get("routeOfAdministrations"), list):
+        for r in raw["routeOfAdministrations"]:
+            if isinstance(r, dict) and r.get("name"):
+                routes.append(str(r["name"]).strip())
+            elif isinstance(r, str) and r.strip():
+                routes.append(r.strip())
+
+    alternate_drugs: list[dict[str, str]] = []
+    if isinstance(raw.get("alternateDrugs"), list):
+        for alt in raw["alternateDrugs"][:20]:
+            if isinstance(alt, dict) and (alt.get("brandIdentifier") or alt.get("brandName")):
+                alternate_drugs.append(
+                    {
+                        "abdm_brand_sctid": str(alt.get("brandIdentifier") or ""),
+                        "brand_drug_name": str(alt.get("brandName") or ""),
+                    }
+                )
 
     ingredients: list[dict[str, Any]] = []
     if isinstance(raw.get("substances"), list):
@@ -108,13 +129,17 @@ def _normalize_abdm_record(raw: dict[str, Any]) -> dict[str, Any]:
         "canonical_name": canonical,
         "salt_composition_display": salts,
         "dosage_form": dosage_form,
+        "routes": routes,
         "release_characteristic": raw.get("releaseCharacteristic") or raw.get("release_characteristic"),
         "branded_drug_id": None,
         "abdm_brand_sctid": brand_sctid_str,
         "brand_drug_name": brand_name,
+        "abdm_supplier_sctid": str(supplier_sctid) if supplier_sctid is not None else None,
         "manufacturer_name": manufacturer,
-        "indication": generic_obj.get("indication"),
-        "contraindication": generic_obj.get("contraIndication"),
+        "license_status": str(license_status) if license_status is not None else None,
+        "indication": generic_obj.get("indication") or raw.get("indication"),
+        "contraindication": generic_obj.get("contraIndication") or raw.get("contraIndication"),
+        "alternate_drugs": alternate_drugs,
         "pack_quantity": None,
         "pack_unit": None,
         "packaging_type": None,
@@ -166,7 +191,10 @@ class AbdmHybridClient:
         return bool(
             self._cfg.abdm_enabled
             and self._cfg.abdm_drug_search_url
-            and (self._cfg.abdm_api_key or (self._cfg.abdm_client_id and self._cfg.abdm_client_secret))
+            and (
+                self._cfg.abdm_api_key
+                or (self._cfg.abdm_auth_url and self._cfg.abdm_client_id and self._cfg.abdm_client_secret)
+            )
         )
 
     def _get_client(self) -> tuple[httpx.Client, bool]:
@@ -180,12 +208,13 @@ class AbdmHybridClient:
             return url[: -len("/search")]
         return url
 
-    def _get_bearer_token(self, client: httpx.Client) -> str | None:
+    def _get_bearer_token(self, client: httpx.Client, *, force_refresh: bool = False) -> str | None:
         if not (self._cfg.abdm_auth_url and self._cfg.abdm_client_id and self._cfg.abdm_client_secret):
             return None
-        cached_tok = self._cache.get_raw_value("abdm:oauth_access_token")
-        if cached_tok:
-            return cached_tok
+        if not force_refresh:
+            cached_tok = self._cache.get_raw_value("abdm:oauth_access_token")
+            if cached_tok:
+                return cached_tok
 
         resp = client.post(
             self._cfg.abdm_auth_url,
@@ -212,16 +241,116 @@ class AbdmHybridClient:
         self._cache.set_raw_value("abdm:oauth_access_token", str(token), ttl_sec=ttl)
         return str(token)
 
-    def _auth_headers(self, client: httpx.Client) -> dict[str, str]:
+    def _auth_headers(self, client: httpx.Client, *, force_refresh: bool = False) -> dict[str, str]:
         headers: dict[str, str] = {"Accept": "application/json"}
         if self._cfg.abdm_api_key:
             headers["X-API-Key"] = self._cfg.abdm_api_key
         if self._cfg.abdm_cm_id:
             headers["X-CM-ID"] = self._cfg.abdm_cm_id
-        bearer = self._get_bearer_token(client)
+        bearer = self._get_bearer_token(client, force_refresh=force_refresh)
         if bearer:
             headers["Authorization"] = f"Bearer {bearer}"
         return headers
+
+    def _get_with_auth_retry(
+        self,
+        client: httpx.Client,
+        url: str,
+        *,
+        params: dict[str, Any] | None = None,
+    ) -> httpx.Response:
+        headers = self._auth_headers(client)
+        resp = client.get(url, params=params, headers=headers)
+        if (
+            resp.status_code == 401
+            and self._cfg.abdm_auth_url
+            and self._cfg.abdm_client_id
+            and self._cfg.abdm_client_secret
+        ):
+            headers = self._auth_headers(client, force_refresh=True)
+            resp = client.get(url, params=params, headers=headers)
+        return resp
+
+    @staticmethod
+    def _merge_search_detail(search_item: dict[str, Any], detail_body: dict[str, Any]) -> dict[str, Any]:
+        merged = dict(search_item)
+        for key in (
+            "generic",
+            "brand",
+            "supplier",
+            "substances",
+            "routeOfAdministrations",
+            "doseForm",
+            "alternateDrugs",
+        ):
+            if detail_body.get(key) is not None and merged.get(key) is None:
+                merged[key] = detail_body[key]
+        return merged
+
+    def _fetch_detail_for_item(self, client: httpx.Client, base: str, item: dict[str, Any]) -> dict[str, Any]:
+        if item.get("doseForm") and (item.get("generic") or item.get("indication")):
+            return item
+        bid = str(item.get("brandIdentifier") or "").strip()
+        gid = str(item.get("genericIdentifier") or "").strip()
+        candidate_paths: list[str] = []
+        if bid.isdigit():
+            candidate_paths.append(f"{base}/brand/{bid}")
+        if gid.isdigit():
+            candidate_paths.append(f"{base}/generics/{gid}")
+        for path in candidate_paths:
+            try:
+                r_det = self._get_with_auth_retry(client, path)
+                if r_det.status_code == 200:
+                    det_body = r_det.json()
+                    if isinstance(det_body, dict) and (det_body.get("generic") or det_body.get("brand")):
+                        return self._merge_search_detail(item, det_body)
+            except Exception:
+                continue
+        return item
+
+    def get_substance(self, substance_sctid: str) -> dict[str, Any] | None:
+        """Fetch substance details via ABDM Drug Registry v1 GET /substances/{substanceIdentifier}."""
+        sid = (substance_sctid or "").strip()
+        if not self.enabled or not sid.isdigit():
+            return None
+        base = self._registry_base_url()
+        client, should_close = self._get_client()
+        try:
+            resp = self._get_with_auth_retry(client, f"{base}/substances/{sid}")
+            if resp.status_code != 200:
+                return None
+            body = resp.json()
+            return body if isinstance(body, dict) else None
+        except Exception as exc:
+            logger.warning("ABDM substance lookup failed: %s", exc)
+            return None
+        finally:
+            if should_close:
+                client.close()
+
+    def get_supplier(self, supplier_sctid: str, *, page: int = 0, limit: int = 10) -> dict[str, Any] | None:
+        """Fetch supplier details and catalog slice via ABDM GET /suppliers/{supplierIdentifier}."""
+        sid = (supplier_sctid or "").strip()
+        if not self.enabled or not sid.isdigit():
+            return None
+        base = self._registry_base_url()
+        client, should_close = self._get_client()
+        try:
+            resp = self._get_with_auth_retry(
+                client,
+                f"{base}/suppliers/{sid}",
+                params={"page": max(0, int(page)), "limit": max(1, int(limit))},
+            )
+            if resp.status_code != 200:
+                return None
+            body = resp.json()
+            return body if isinstance(body, dict) else None
+        except Exception as exc:
+            logger.warning("ABDM supplier lookup failed: %s", exc)
+            return None
+        finally:
+            if should_close:
+                client.close()
 
     def search_drugs(
         self,
@@ -230,6 +359,7 @@ class AbdmHybridClient:
         sctid: str | None = None,
         limit: int = 10,
         page: int = 0,
+        enrich: bool = True,
     ) -> AbdmLiveResult:
         """Execute fail-safe lookup against ABDM Drug Registry v1 (/search, /generics/{id}, /brand/{id})."""
         if not self.enabled or not self._cfg.abdm_drug_search_url:
@@ -239,27 +369,26 @@ class AbdmHybridClient:
         if not term:
             return AbdmLiveResult(items=[], live_queried=False, status="empty")
 
-        lock_key = f"abdm_search:{term.lower()}:{page}:{limit}"
-        lock_token = self._cache.acquire_refresh_lock(lock_key, ttl_sec=10)
         client, should_close = self._get_client()
         try:
-            headers = self._auth_headers(client)
+            base = self._registry_base_url()
             raw_list: list[Any] = []
 
             if sctid and sctid.strip().isdigit():
-                base = self._registry_base_url()
                 sid = sctid.strip()
                 for path in (f"{base}/generics/{sid}", f"{base}/brand/{sid}"):
-                    r_det = client.get(path, headers=headers)
+                    r_det = self._get_with_auth_retry(client, path)
                     if r_det.status_code == 200:
                         det_body = r_det.json()
                         if isinstance(det_body, dict) and (det_body.get("generic") or det_body.get("brand")):
                             raw_list = [det_body]
                             break
+                    elif r_det.status_code >= 500:
+                        r_det.raise_for_status()
 
             if not raw_list:
-                params: dict[str, Any] = {"q": query or sctid, "page": page, "limit": limit}
-                resp = client.get(self._cfg.abdm_drug_search_url, params=params, headers=headers)
+                params: dict[str, Any] = {"q": query or sctid, "page": max(0, int(page)), "limit": max(1, int(limit))}
+                resp = self._get_with_auth_retry(client, self._cfg.abdm_drug_search_url, params=params)
                 resp.raise_for_status()
                 payload = resp.json()
                 if isinstance(payload, list):
@@ -274,7 +403,17 @@ class AbdmHybridClient:
                         or []
                     )
 
-            normalized = [_normalize_abdm_record(r) for r in raw_list[:limit] if isinstance(r, dict)]
+            capped = [r for r in raw_list[:limit] if isinstance(r, dict)]
+            if enrich and capped:
+                enriched_raw: list[dict[str, Any]] = []
+                for idx, item in enumerate(capped):
+                    if idx < 5:
+                        enriched_raw.append(self._fetch_detail_for_item(client, base, item))
+                    else:
+                        enriched_raw.append(item)
+                capped = enriched_raw
+
+            normalized = [_normalize_abdm_record(r) for r in capped]
             return AbdmLiveResult(
                 items=normalized,
                 live_queried=True,
@@ -289,6 +428,5 @@ class AbdmHybridClient:
                 detail="ABDM live registry temporarily unavailable.",
             )
         finally:
-            self._cache.release_refresh_lock(lock_key, lock_token)
             if should_close:
                 client.close()

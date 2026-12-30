@@ -141,8 +141,10 @@ class SearchQueriesMixin:
                     OR similarity(LOWER(am.presentation_name), %s) >= %s
                     OR similarity(LOWER(am.canonical_name), %s) >= %s
                     OR similarity(LOWER(COALESCE(am.brand_drug_name, '')), %s) >= %s
+                    OR similarity(LOWER(COALESCE(am.hospital_local_name, '')), %s) >= %s
                     OR word_similarity(%s, LOWER(am.presentation_name)) >= %s
                     OR word_similarity(%s, LOWER(am.canonical_name)) >= %s
+                    OR word_similarity(%s, LOWER(COALESCE(am.hospital_local_name, ''))) >= %s
                     OR {alias_exists}
                     OR {hosp_alias_exists}
                 )"""
@@ -170,6 +172,10 @@ class SearchQueriesMixin:
                     fuzzy_threshold,
                     name_lower,
                     fuzzy_threshold,
+                    name_lower,
+                    fuzzy_threshold,
+                    name_lower,
+                    ws_thresh,
                     name_lower,
                     ws_thresh,
                     name_lower,
@@ -207,8 +213,10 @@ class SearchQueriesMixin:
                 similarity(LOWER(am.presentation_name), %s),
                 similarity(LOWER(am.canonical_name), %s),
                 similarity(LOWER(COALESCE(am.brand_drug_name, '')), %s),
+                similarity(LOWER(COALESCE(am.hospital_local_name, '')), %s),
                 word_similarity(%s, LOWER(am.presentation_name)) * 0.90,
-                word_similarity(%s, LOWER(am.canonical_name)) * 0.88
+                word_similarity(%s, LOWER(am.canonical_name)) * 0.88,
+                word_similarity(%s, LOWER(COALESCE(am.hospital_local_name, ''))) * 0.90
             ){form_boost_sql})::float8"""
             score_params.extend(
                 [
@@ -221,6 +229,8 @@ class SearchQueriesMixin:
                     name_lower,
                     name_pat,
                     name_pat,
+                    name_lower,
+                    name_lower,
                     name_lower,
                     name_lower,
                     name_lower,
@@ -281,88 +291,182 @@ class SearchQueriesMixin:
         deterministic_order = using_cursor or not parsed.clean_text
         where_sql = f"WHERE {' AND '.join(filters)}" if filters else ""
         order_sql = (
-            "ORDER BY presentation_name ASC, presentation_id ASC"
+            "ORDER BY am.presentation_name ASC, am.presentation_id ASC"
             if deterministic_order
-            else "ORDER BY match_score DESC, (hospital_formulary_id IS NOT NULL) DESC, presentation_name ASC, presentation_id ASC"
+            else "ORDER BY match_score DESC, (am.hospital_formulary_id IS NOT NULL) DESC, am.presentation_name ASC, am.presentation_id ASC"
         )
         all_params = score_params + params + [limit + 1]
         offset_sql = "" if using_cursor else " OFFSET %s"
         if not using_cursor:
             all_params.append(offset)
 
-        # Two-stage candidate pre-filter: avoid evaluating 7 LATERAL jsonb_agg subqueries
-        # in gold.api_medicines across all 94k+ rows before filtering/ranking.
-        cand_cte_sql = ""
-        cand_join_sql = ""
-        cand_params: list[Any] = []
+        # Two-stage candidate pre-filter + lightweight ranking before api_medicines hydration:
+        # 1. Materialize bounded <=500 candidate UUIDs via fn_search_candidate_presentations(...)
+        #    (or keyset-ordered presentations slice when browsing without filters).
+        # 2. Score/filter/LIMIT on lightweight base tables driven by p.presentation_id = ANY(%s::uuid[])
+        #    so Postgres uses presentations_pkey and never scans 400k rows or 8 JSONB LATERALs.
+        # 3. Hydrate ONLY the winning <= limit rows from api_medicines + canonical_crosswalk.
+        cand_ids: list[str] | None = None
         if parsed.clean_text:
             longest_tok = max(parsed.tokens, key=len) if parsed.tokens else parsed.name_text
             tok_pat = f"%{escape_like(longest_tok)}%"
-            cand_cte_sql = (
-                f"WITH candidate_pres AS MATERIALIZED ("
-                f"SELECT presentation_id FROM {self.g}.fn_search_candidate_presentations(%s::text, %s::text, %s::text, %s::text, %s::text, %s::boolean) AS presentation_id"
-                f") "
+            cand_rows = self._q(
+                f"SELECT presentation_id::text AS pid "
+                f"FROM {self.g}.fn_search_candidate_presentations(%s::text, %s::text, %s::text, %s::text, %s::text, %s::boolean) AS presentation_id",
+                (
+                    parsed.clean_text,
+                    clean_lower,
+                    clean_pat,
+                    tok_pat,
+                    longest_tok,
+                    bool(parsed.is_numeric_sctid),
+                ),
+                tenant_id=tenant_id,
+                user_subject=user_subject,
             )
-            cand_params.extend([
-                parsed.clean_text,
-                clean_lower,
-                clean_pat,
-                tok_pat,
-                longest_tok,
-                bool(parsed.is_numeric_sctid),
-            ])
-            cand_join_sql = "JOIN candidate_pres cp ON cp.presentation_id = am.presentation_id"
+            cand_ids = list(dict.fromkeys(str(r["pid"]) for r in cand_rows if r.get("pid")))
         elif not dosage_form and not availability_status and prescription_required is None and not sources:
-            cursor_cand_sql = "WHERE (p.presentation_name, p.presentation_id::text) > (%s, %s)" if decoded_cursor else ""
-            if decoded_cursor:
-                cand_params.extend([decoded_cursor[0], decoded_cursor[1]])
-            cand_params.append(limit + offset + 5)
-            cand_cte_sql = (
-                f"WITH candidate_pres AS MATERIALIZED ("
-                f"SELECT p.presentation_id FROM {self.g}.presentations p {cursor_cand_sql} "
-                f"ORDER BY p.presentation_name ASC, p.presentation_id ASC LIMIT %s) "
+            cursor_cand_sql = "AND (p.presentation_name, p.presentation_id::text) > (%s, %s)" if decoded_cursor else ""
+            browse_params: list[Any] = ([decoded_cursor[0], decoded_cursor[1]] if decoded_cursor else []) + [limit + offset + 5]
+            cand_rows = self._q(
+                f"SELECT p.presentation_id::text AS pid "
+                f"FROM {self.g}.presentations p "
+                f"WHERE p.status = 'active' {cursor_cand_sql} "
+                f"ORDER BY p.presentation_name ASC, p.presentation_id ASC LIMIT %s",
+                browse_params,
+                tenant_id=tenant_id,
+                user_subject=user_subject,
             )
-            cand_join_sql = "JOIN candidate_pres cp ON cp.presentation_id = am.presentation_id"
+            cand_ids = list(dict.fromkeys(str(r["pid"]) for r in cand_rows if r.get("pid")))
 
-        rows = self._q(
-            f"""
-            {cand_cte_sql}SELECT
-                am.presentation_id, am.presentation_name, am.clinical_drug_id,
-                am.abdm_generic_sctid, am.canonical_name, am.salt_composition_display,
-                am.dosage_form, am.release_characteristic, am.branded_drug_id,
-                am.abdm_brand_sctid, am.brand_drug_name, am.manufacturer_name,
-                am.pack_quantity, am.pack_unit, am.packaging_type, am.prescription_required,
-                am.offer_id, am.legacy_medicine_id, am.source_code, am.mrp, am.price_per_unit,
-                am.price_currency, am.availability_status, am.fresh_until,
-                am.last_verified_at, am.verification_status,
-                am.snomed_edition, am.snomed_release_version, am.snomed_effective_time, am.snomed_is_active,
-                am.hospital_formulary_id, am.hospital_local_drug_code, am.hospital_mrp,
-                am.hospital_stock_qty, am.hospital_availability_status,
-                ({score_sql}) AS match_score,
-                ({reason_sql}) AS match_reason,
-                cw.confidence_score AS crosswalk_confidence,
-                cw.verification_status AS crosswalk_verification_status,
-                cw.match_method AS crosswalk_match_method
-            FROM {self.g}.api_medicines am
-            {cand_join_sql}
-            LEFT JOIN LATERAL (
-                SELECT cc.confidence_score, cc.verification_status, cc.match_method
-                FROM {self.g}.canonical_crosswalk cc
-                WHERE cc.mapping_validity_status = 'current'
-                  AND cc.verification_status IN {cw_allowed_statuses}
-                  AND (cc.presentation_id = am.presentation_id OR cc.clinical_drug_id = am.clinical_drug_id)
-                ORDER BY cc.confidence_score DESC
-                LIMIT 1
-            ) cw ON TRUE
-            {where_sql}
-            {order_sql}
-            LIMIT %s{offset_sql}
-            """,
-            cand_params + all_params,
-            tenant_id=tenant_id,
-            user_subject=user_subject,
-        )
-        has_more = len(rows) > limit
+        rows: list[dict[str, Any]] = []
+        if cand_ids is None or cand_ids:
+            cand_filter_sql = "AND p.presentation_id = ANY(%s::uuid[])" if cand_ids is not None else ""
+            light_params: list[Any] = [cand_ids] if cand_ids is not None else []
+            ranked_rows = self._q(
+                f"""
+                WITH light_am AS (
+                    SELECT
+                        p.presentation_id,
+                        p.presentation_name,
+                        p.gtin_ean,
+                        p.prescription_required,
+                        p.clinical_drug_id,
+                        p.branded_drug_id,
+                        cd.abdm_generic_sctid::TEXT AS abdm_generic_sctid,
+                        cd.canonical_name,
+                        cd.salt_composition_display,
+                        cd.release_characteristic,
+                        df.name AS dosage_form,
+                        bd.abdm_brand_sctid::TEXT AS abdm_brand_sctid,
+                        bd.brand_drug_name,
+                        so.offer_id,
+                        s.source_code,
+                        so.availability_status,
+                        hf.formulary_id AS hospital_formulary_id,
+                        hf.local_drug_code AS hospital_local_drug_code,
+                        hf.local_name AS hospital_local_name,
+                        hps.availability_status AS hospital_availability_status
+                    FROM {self.g}.presentations p
+                    JOIN {self.g}.clinical_drugs cd ON cd.clinical_drug_id = p.clinical_drug_id
+                    LEFT JOIN {self.g}.dose_forms df ON df.dose_form_id = cd.dose_form_id
+                    LEFT JOIN {self.g}.branded_drugs bd ON bd.branded_drug_id = p.branded_drug_id
+                    LEFT JOIN {self.g}.source_offers so
+                        ON so.presentation_id = p.presentation_id
+                       AND so.verification_status <> 'rejected'
+                       AND {self.g}.fn_can_access_source(so.source_id, so.data_classification)
+                       AND (so.fresh_until IS NULL OR so.fresh_until > NOW())
+                       AND EXISTS (
+                           SELECT 1
+                           FROM {self.g}.source_medicine_records smr
+                           WHERE smr.source_record_uuid = so.source_record_uuid
+                             AND smr.record_status = 'active'
+                       )
+                    LEFT JOIN {self.g}.sources s ON s.source_id = so.source_id
+                    LEFT JOIN {self.g}.hospital_formulary hf
+                        ON hf.tenant_id = {self.g}.fn_current_tenant_id()
+                       AND hf.presentation_id = p.presentation_id
+                       AND hf.is_active = TRUE
+                    LEFT JOIN {self.g}.hospital_pricing_stock hps
+                        ON hps.tenant_id = hf.tenant_id
+                       AND hps.formulary_id = hf.formulary_id
+                    WHERE {self.g}.fn_has_active_tenant_session()
+                      AND cd.status = 'active'
+                      AND p.status = 'active'
+                      {cand_filter_sql}
+                )
+                SELECT
+                    am.presentation_id,
+                    am.offer_id,
+                    am.presentation_name,
+                    am.hospital_formulary_id,
+                    ({score_sql}) AS match_score,
+                    ({reason_sql}) AS match_reason
+                FROM light_am am
+                {where_sql}
+                {order_sql}
+                LIMIT %s{offset_sql}
+                """,
+                light_params + all_params,
+                tenant_id=tenant_id,
+                user_subject=user_subject,
+            )
+
+            has_more = len(ranked_rows) > limit
+            winners = ranked_rows[:limit]
+            if winners:
+                win_pids = list(dict.fromkeys(str(w["presentation_id"]) for w in winners))
+                hydrated = self._q(
+                    f"""
+                    SELECT
+                        am.presentation_id, am.presentation_name, am.clinical_drug_id,
+                        am.abdm_generic_sctid, am.canonical_name, am.salt_composition_display,
+                        am.dosage_form, am.release_characteristic, am.branded_drug_id,
+                        am.abdm_brand_sctid, am.brand_drug_name, am.manufacturer_name,
+                        am.pack_quantity, am.pack_unit, am.packaging_type, am.prescription_required,
+                        am.offer_id, am.legacy_medicine_id, am.source_code, am.mrp, am.price_per_unit,
+                        am.price_currency, am.availability_status, am.fresh_until,
+                        am.last_verified_at, am.verification_status,
+                        am.snomed_edition, am.snomed_release_version, am.snomed_effective_time, am.snomed_is_active,
+                        am.hospital_formulary_id, am.hospital_local_drug_code, am.hospital_mrp,
+                        am.hospital_stock_qty, am.hospital_availability_status,
+                        cw.confidence_score AS crosswalk_confidence,
+                        cw.verification_status AS crosswalk_verification_status,
+                        cw.match_method AS crosswalk_match_method
+                    FROM {self.g}.api_medicines am
+                    LEFT JOIN LATERAL (
+                        SELECT cc.confidence_score, cc.verification_status, cc.match_method
+                        FROM {self.g}.canonical_crosswalk cc
+                        WHERE cc.mapping_validity_status = 'current'
+                          AND cc.verification_status IN {cw_allowed_statuses}
+                          AND (cc.presentation_id = am.presentation_id OR cc.clinical_drug_id = am.clinical_drug_id)
+                        ORDER BY cc.confidence_score DESC
+                        LIMIT 1
+                    ) cw ON TRUE
+                    WHERE am.presentation_id = ANY(%s::uuid[])
+                    """,
+                    (win_pids,),
+                    tenant_id=tenant_id,
+                    user_subject=user_subject,
+                )
+                by_pair: dict[tuple[str, str | None], dict[str, Any]] = {}
+                by_pid: dict[str, dict[str, Any]] = {}
+                for hr in hydrated:
+                    pid_s = str(hr["presentation_id"])
+                    oid_s = str(hr["offer_id"]) if hr.get("offer_id") is not None else None
+                    by_pair[(pid_s, oid_s)] = hr
+                    by_pid.setdefault(pid_s, hr)
+                for w in winners:
+                    pid_s = str(w["presentation_id"])
+                    oid_s = str(w["offer_id"]) if w.get("offer_id") is not None else None
+                    item = dict(by_pair.get((pid_s, oid_s)) or by_pid.get(pid_s) or {})
+                    if item:
+                        item["match_score"] = w["match_score"]
+                        item["match_reason"] = w["match_reason"]
+                        rows.append(item)
+        else:
+            has_more = False
+
         items = rows[:limit]
 
         # Surface hospital-local unmapped formulary entries (presentation_id IS NULL) when hospital scope is requested

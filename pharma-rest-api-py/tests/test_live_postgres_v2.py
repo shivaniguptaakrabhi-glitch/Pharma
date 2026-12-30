@@ -23,8 +23,8 @@ from app.rate_limit import RateLimiter
 from app.repositories.gold_v2_repository import GoldV2Repository
 from tests.fakes import FakeRedis
 
-V2_MIGRATIONS_DIR = Path(__file__).resolve().parents[2] / "Pharma" / "gold" / "migrations" / "v2"
-PHARMA_ENV_PATH = Path(__file__).resolve().parents[2] / "Pharma" / ".env"
+V2_MIGRATIONS_DIR = Path(__file__).resolve().parents[2] / "pharma-dagster-pipeline" / "gold" / "migrations" / "v2"
+PHARMA_ENV_PATH = Path(__file__).resolve().parents[2] / "pharma-dagster-pipeline" / ".env"
 
 TENANT_A = str(uuid.uuid4())
 TENANT_B = str(uuid.uuid4())
@@ -68,7 +68,7 @@ class RolledBackTestQueryable:
     ) -> list[dict[str, Any]]:
         with self._conn.transaction():  # savepoint inside rolled-back outer tx
             with self._conn.cursor(row_factory=dict_row) as cur:
-                cur.execute("SET LOCAL ROLE app_reader")
+                cur.execute("SET LOCAL ROLE pharma_api_ro")
                 if tenant_id is not None or user_subject is not None:
                     cur.execute(
                         "SELECT set_config('app.current_tenant_id', %s, true), "
@@ -96,6 +96,17 @@ def test_live_postgres_v2_rls_entitlements_and_redis_cache() -> None:
                 for sql_file in sorted(V2_MIGRATIONS_DIR.glob("*.sql")):
                     rendered = _render_sql(sql_file.read_text(encoding="utf-8"), TEST_SCHEMA)
                     cur.execute(rendered)
+
+                cur.execute(
+                    """
+                    SELECT rolcanlogin, rolsuper, rolinherit, rolbypassrls,
+                           pg_has_role('pharma_api_ro', 'app_reader', 'MEMBER')
+                    FROM pg_roles
+                    WHERE rolname = 'pharma_api_ro'
+                    """
+                )
+                can_login, is_super, is_inherit, bypass_rls, is_member = cur.fetchone()
+                assert (can_login, is_super, is_inherit, bypass_rls, is_member) == (True, False, True, False, True)
 
                 # Seed two tenants + memberships (one statement per prepared cur.execute)
                 cur.execute(
@@ -299,7 +310,8 @@ def test_live_postgres_v2_rls_entitlements_and_redis_cache() -> None:
                     "RATE_LIMIT_MAX": "100",
                 }
             )
-            repo = GoldV2Repository(RolledBackTestQueryable(conn), gold_schema=TEST_SCHEMA)
+            queryable = RolledBackTestQueryable(conn)
+            repo = GoldV2Repository(queryable, gold_schema=TEST_SCHEMA)
             redis_double = FakeRedis()
             cache = RedisCacheManager(redis_double, default_ttl_sec=120)
             app = create_app(cfg, repo=repo, cache=cache, rate_limiter=RateLimiter(100, 60000, redis_client=redis_double))
@@ -420,5 +432,120 @@ def test_live_postgres_v2_rls_entitlements_and_redis_cache() -> None:
             v1_sub = client.get(f"/v1/medicines/{pres_1}/substitutes", headers=hdr_a)
             assert v1_sub.status_code == 200
             assert [x["presentation_id"] for x in v1_sub.json()["same_clinical_composition"]] == [pres_2]
+
+            # 11. 0015 hardening: search_path=pg_catalog only, direct alias/hospital source-entitlement guard, cross-tenant isolation & misspelled recall
+            with conn.cursor() as cur:
+                cur.execute("RESET ROLE")
+                cur.execute(
+                    """
+                    SELECT proconfig
+                    FROM pg_proc
+                    WHERE pronamespace = %s::regnamespace
+                      AND proname = 'fn_search_candidate_presentations'
+                    """,
+                    (TEST_SCHEMA,),
+                )
+                proconfigs = [row[0] for row in cur.fetchall()]
+                assert proconfigs == [["search_path=pg_catalog"]]
+
+                cur.execute(
+                    f"""
+                    INSERT INTO {TEST_SCHEMA}.entity_aliases (
+                        alias_id, alias_text, alias_kind, language_code, presentation_id, source_id, batch_id
+                    ) VALUES (
+                        %s::uuid, 'Alias CrossLeak Test', 'synonym', 'en', %s::uuid, %s::uuid, %s::uuid
+                    )
+                    """,
+                    (str(uuid.uuid4()), pres_1, src_abdm, batch_abdm),
+                )
+                cur.execute(
+                    f"""
+                    INSERT INTO {TEST_SCHEMA}.hospital_aliases (
+                        alias_id, tenant_id, formulary_id, presentation_id, alias_text, alias_kind
+                    ) VALUES
+                        (%s::uuid, %s::uuid, 'aaaaaaaa-0000-0000-0000-000000000001'::uuid, %s::uuid, 'Alpha Dolo Alias', 'local_name'),
+                        (%s::uuid, %s::uuid, 'bbbbbbbb-0000-0000-0000-000000000002'::uuid, %s::uuid, 'Beta Unauth Keyword', 'local_name')
+                    """,
+                    (str(uuid.uuid4()), TENANT_A, pres_1, str(uuid.uuid4()), TENANT_B, pres_1),
+                )
+                cur.execute(
+                    f"""
+                    INSERT INTO {TEST_SCHEMA}.hospital_formulary (
+                        formulary_id, tenant_id, local_drug_code, local_name,
+                        clinical_drug_id, presentation_id, formulary_status, is_active, row_hash
+                    ) VALUES (
+                        'bbbbbbbb-0000-0000-0000-000000000003'::uuid, %s::uuid, 'HB-UNAUTH', 'Beta Unauth Local', %s::uuid, %s::uuid, 'active', TRUE, 'rh-hf-unauth'
+                    )
+                    """,
+                    (TENANT_B, cd_id, pres_1),
+                )
+
+            fn_sql = f"SELECT {TEST_SCHEMA}.fn_search_candidate_presentations(%s, %s, %s, %s, %s, %s) AS pid"
+            # Tenant B lacks src_1mg entitlement -> pres_1 must NEVER leak via entity_aliases, hospital_aliases, or hospital_formulary
+            ea_leak_b = queryable.query(
+                fn_sql,
+                ("Alias CrossLeak Test", "alias crossleak test", "%Alias CrossLeak Test%", "%CrossLeak%", "CrossLeak", False),
+                tenant_id=TENANT_B,
+                user_subject=USER_B,
+            )
+            assert pres_1 not in [str(r["pid"]) for r in ea_leak_b]
+
+            ha_leak_b = queryable.query(
+                fn_sql,
+                ("Beta Unauth Keyword", "beta unauth keyword", "%Beta Unauth Keyword%", "%Keyword%", "Keyword", False),
+                tenant_id=TENANT_B,
+                user_subject=USER_B,
+            )
+            assert pres_1 not in [str(r["pid"]) for r in ha_leak_b]
+
+            hf_code_leak_b = queryable.query(
+                fn_sql,
+                ("HB-UNAUTH", "hb-unauth", "%HB-UNAUTH%", "%HB-UNAUTH%", "HB-UNAUTH", False),
+                tenant_id=TENANT_B,
+                user_subject=USER_B,
+            )
+            assert pres_1 not in [str(r["pid"]) for r in hf_code_leak_b]
+
+            hf_name_leak_b = queryable.query(
+                fn_sql,
+                ("Beta Unauth Local", "beta unauth local", "%Beta Unauth Local%", "%Unauth%", "Unauth", False),
+                tenant_id=TENANT_B,
+                user_subject=USER_B,
+            )
+            assert pres_1 not in [str(r["pid"]) for r in hf_name_leak_b]
+
+            # Tenant B still sees its entitled HB-500 -> pres_2, and cannot see Tenant A's private alias
+            hb_ok = queryable.query(
+                fn_sql,
+                ("HB-500", "hb-500", "%HB-500%", "%HB-500%", "HB-500", False),
+                tenant_id=TENANT_B,
+                user_subject=USER_B,
+            )
+            assert [str(r["pid"]) for r in hb_ok] == [pres_2]
+
+            cross_tenant_b = queryable.query(
+                fn_sql,
+                ("Alpha Dolo Alias", "alpha dolo alias", "%Alpha Dolo Alias%", "%Alpha%", "Alpha", False),
+                tenant_id=TENANT_B,
+                user_subject=USER_B,
+            )
+            assert cross_tenant_b == []
+
+            # Tenant A HAS src_1mg entitlement -> sees entity_aliases match + misspelled local_name/alias recall via REST
+            ea_ok_a = queryable.query(
+                fn_sql,
+                ("Alias CrossLeak Test", "alias crossleak test", "%Alias CrossLeak Test%", "%CrossLeak%", "CrossLeak", False),
+                tenant_id=TENANT_A,
+                user_subject=USER_A,
+            )
+            assert [str(r["pid"]) for r in ea_ok_a] == [pres_1]
+
+            misspelled_name_a = client.get("/v1/medicines/search?q=Alpa%20Dolo&sources=hospital", headers=hdr_a)
+            assert misspelled_name_a.status_code == 200
+            assert [x["presentation_id"] for x in misspelled_name_a.json()["items"]] == [pres_1]
+
+            misspelled_alias_a = client.get("/v1/medicines/search?q=Dolo%20Alais&sources=hospital", headers=hdr_a)
+            assert misspelled_alias_a.status_code == 200
+            assert [x["presentation_id"] for x in misspelled_alias_a.json()["items"]] == [pres_1]
         finally:
             conn.rollback()

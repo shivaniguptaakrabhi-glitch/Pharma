@@ -12,6 +12,8 @@ from psycopg import sql
 
 from gold.builders.v2_common import (
     _NS,
+    _complete_ingestion_batch,
+    _create_ingestion_batch,
     _executemany_batched,
     _sha256_row,
     _sha256_text,
@@ -25,6 +27,10 @@ def _load_hospital_from_silver(
     target_conn: psycopg.Connection,
     abdm_maps: dict[str, Any],
     silver_hospital_schema: str = "silver_hospital",
+    *,
+    run_id: str | None = None,
+    source_version: str = "silver_hospital",
+    artifact_uri: str | None = None,
 ) -> int:
     """Load tenant-isolated `silver_hospital.*` formulary/pricing/aliases into Gold v2."""
     if not _table_exists(target_conn, silver_hospital_schema, "hospital_formulary_items"):
@@ -34,6 +40,8 @@ def _load_hospital_from_silver(
     s_id = sql.Identifier(silver_hospital_schema)
     loaded = 0
     seen_codes_by_tenant: dict[str, set[str]] = {}
+    batch_by_tenant: dict[str, str] = {}
+    count_by_tenant: dict[str, int] = {}
     with target_conn.cursor() as src, target_conn.cursor() as dst:
         src.execute(sql.SQL("SELECT tenant_id, tenant_code, tenant_name FROM {s}.hospital_tenants").format(s=s_id))
         tenants = src.fetchall()
@@ -41,7 +49,6 @@ def _load_hospital_from_silver(
             tid_s = str(tid)
             seen_codes_by_tenant.setdefault(tid_s, set())
             src_uid = str(uuid.uuid5(_NS, f"source:hospital:{tcode}"))
-            batch_uid = str(uuid.uuid5(_NS, f"batch:hospital:{tcode}:silver"))
             dst.execute(
                 """
                 INSERT INTO gold.tenants (tenant_id, tenant_code, tenant_name)
@@ -66,14 +73,17 @@ def _load_hospital_from_silver(
                 """,
                 (tid_s, src_uid),
             )
-            dst.execute(
-                """
-                INSERT INTO gold.ingestion_batches (batch_id, source_id, tenant_id, source_version, pipeline_run_id)
-                VALUES (%s, %s, %s, 'silver_hospital', 'build_tables_v2_hospital')
-                ON CONFLICT (batch_id) DO NOTHING
-                """,
-                (batch_uid, src_uid, tid_s),
+            batch_uid, _ = _create_ingestion_batch(
+                dst,
+                source_id=src_uid,
+                source_code=f"hospital:{tcode}",
+                source_version=source_version,
+                tenant_id=tid_s,
+                run_id=run_id,
+                artifact_uri=artifact_uri,
             )
+            batch_by_tenant[tid_s] = batch_uid
+            count_by_tenant[tid_s] = 0
 
         src.execute(
             sql.SQL(
@@ -91,7 +101,8 @@ def _load_hospital_from_silver(
             tid_s = str(tid)
             seen_codes_by_tenant.setdefault(tid_s, set()).add(local_code)
             src_uid = str(uuid.uuid5(_NS, f"source:hospital:{tcode}"))
-            batch_uid = str(uuid.uuid5(_NS, f"batch:hospital:{tcode}:silver"))
+            batch_uid = batch_by_tenant.get(tid_s) or str(uuid.uuid5(_NS, f"batch:hospital:{tcode}:silver"))
+            count_by_tenant[tid_s] = count_by_tenant.get(tid_s, 0) + 1
 
             pres_id = None
             bd_id = None
@@ -147,10 +158,14 @@ def _load_hospital_from_silver(
                     source_record_uuid, tenant_id, source_id, external_record_id,
                     entity_scope, batch_id, source_version, raw_hash
                 )
-                VALUES (%s, %s, %s, %s, 'presentation', %s, 'silver_hospital', %s)
-                ON CONFLICT (source_record_uuid) DO NOTHING
+                VALUES (%s, %s, %s, %s, 'presentation', %s, %s, %s)
+                ON CONFLICT (source_record_uuid) DO UPDATE SET
+                    batch_id = EXCLUDED.batch_id,
+                    source_version = EXCLUDED.source_version,
+                    raw_hash = EXCLUDED.raw_hash,
+                    source_updated_at = NOW()
                 """,
-                (smr_uid, tid_s, src_uid, local_code, batch_uid, raw_hash),
+                (smr_uid, tid_s, src_uid, local_code, batch_uid, source_version, raw_hash),
             )
 
             formulary_uid = str(uuid.uuid5(_NS, f"formulary:{tid_s}:{local_code}"))
@@ -312,6 +327,8 @@ def _load_hospital_from_silver(
                     "DELETE FROM gold.hospital_aliases WHERE tenant_id = %s",
                     (tid_s,),
                 )
+        for tid_s, b_uid in batch_by_tenant.items():
+            _complete_ingestion_batch(dst, b_uid, count_by_tenant.get(tid_s, 0))
         target_conn.commit()
     return loaded
 

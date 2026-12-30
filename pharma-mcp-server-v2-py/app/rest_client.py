@@ -147,7 +147,7 @@ class PharmaRestApiClient:
                     continue
                 raise UpstreamApiError(503, "upstream_unavailable", "Unable to reach upstream pharma REST API.") from exc
 
-            if resp.status_code >= 500 and idx + 1 < attempts:
+            if resp.status_code >= 500 and resp.status_code != 504 and idx + 1 < attempts:
                 await asyncio.sleep(0.1)
                 continue
 

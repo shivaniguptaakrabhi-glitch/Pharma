@@ -1,6 +1,6 @@
-# Pharma-dagster Architecture
+# pharma-dagster-pipeline Architecture
 
-This document describes the architecture of `Pharma-dagster` from raw Bronze ingestion through `dlt` Silver normalization to the unified Gold v2 PostgreSQL database.
+This document describes the architecture of `pharma-dagster-pipeline` from raw Bronze ingestion through `dlt` Silver normalization to the unified Gold v2 PostgreSQL database.
 
 ---
 
@@ -17,7 +17,7 @@ flowchart LR
 
     subgraph Bronze["Bronze Layer (Immutable)"]
         B1["R2: partitions/part_01..10.json"]
-        B2["R2: abdm/raw/ (*Master.txt)"]
+        B2["R2: abdm/raw/snapshots/<run_id>/ (*Master.txt + manifest.json)"]
         B3["R2: hospital/raw/<tenant_code>/"]
     end
 
@@ -28,7 +28,7 @@ flowchart LR
         Q["Quarantine Tables + max_error_rate Gate"]
     end
 
-    subgraph Gold["Gold v2 Layer (PostgreSQL 0005..0012)"]
+    subgraph Gold["Gold v2 Layer (PostgreSQL 0005..0015)"]
         G1["Canonical Entities (ingredients, clinical_drugs, branded_drugs, presentations)"]
         G2["Provenance & Crosswalk (sources, source_medicine_records, canonical_crosswalk)"]
         G3["Tenant-Isolated Hospital Zone (RLS: hospital_formulary, pricing_stock, aliases)"]

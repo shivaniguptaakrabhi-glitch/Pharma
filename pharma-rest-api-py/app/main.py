@@ -17,6 +17,8 @@ from app.repositories.gold_v2_repository import GoldV2Repository, PoolQueryable
 from app.routes import audit, clinical, clinical_drugs, discovery, health, hospital, medicines, terminology
 from app.service import PharmaRestService
 from pharma_core.abdm_client import AbdmHybridClient
+from pharma_core.abdm_persistence import AbdmLivePersister
+from pharma_core.context import create_writeback_pg_pool
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +59,7 @@ def create_app(
             logger.warning("JWT_SECRET is shorter than 32 characters; use a strong 256-bit secret in production.")
 
         owned_pool = None
+        owned_writeback_pool = None
         owned_redis = None
 
         resolved_repo = repo
@@ -87,6 +90,8 @@ def create_app(
             )
 
         resolved_abdm = abdm_client or AbdmHybridClient(cfg, resolved_cache)
+        owned_writeback_pool = create_writeback_pg_pool(cfg)
+        resolved_persister = AbdmLivePersister.from_config(cfg, owned_writeback_pool)
 
         fastapi_app.state.config = cfg
         fastapi_app.state.repo = resolved_repo
@@ -97,15 +102,17 @@ def create_app(
             resolved_cache,
             config=cfg,
             abdm_client=resolved_abdm,
+            abdm_persister=resolved_persister,
         )
 
         logger.info(
-            "Started %s v%s (schema=%s, redis_enabled=%s, abdm_hybrid=%s)",
+            "Started %s v%s (schema=%s, redis_enabled=%s, abdm_hybrid=%s, abdm_writeback=%s)",
             cfg.service_name,
             cfg.service_version,
             cfg.gold_schema,
             resolved_cache.enabled,
             resolved_abdm.enabled,
+            bool(resolved_persister and resolved_persister.enabled),
         )
         try:
             yield
@@ -113,6 +120,11 @@ def create_app(
             if owned_redis is not None:
                 try:
                     owned_redis.close()
+                except Exception:
+                    pass
+            if owned_writeback_pool is not None:
+                try:
+                    owned_writeback_pool.close()
                 except Exception:
                     pass
             if owned_pool is not None:

@@ -8,10 +8,10 @@ Unified Medicine Intelligence Platform combining the **Dagster + `dlt` Data Pipe
 
 | Directory | Purpose |
 | :--- | :--- |
-| [`pharma-dagster-pipeline/`](pharma-dagster-pipeline/README.md) | Dagster + `dlt` Bronze → Silver (`pharma.*`, `silver_abdm.*`, `silver_hospital.*`) → Gold v2 (`0005`–`0012.sql`) pipeline |
+| [`pharma-dagster-pipeline/`](pharma-dagster-pipeline/README.md) | Dagster + `dlt` Bronze → Silver (`pharma.*`, `silver_abdm.*`, `silver_hospital.*`) → Gold v2 (`0005`–`0015.sql`) pipeline |
 | [`pharma-intelligence-core/`](pharma-intelligence-core/README.md) | Shared search, clinical safety, relationship/substitute, trust/freshness, ABDM/Snowstorm hybrid, Redis cache, and security core |
 | [`pharma-rest-api-py/`](pharma-rest-api-py/README.md) | Production FastAPI REST service (`/v1/...`, JWT/API-key auth, RBAC, rate-limiting, `/v1/metrics`) |
-| [`pharma-mcp-server-v2-py/`](pharma-mcp-server-v2-py/README.md) | Hardened MCP Server (23 tools, 4 resources, `stdio` & JWT Streamable HTTP) |
+| [`pharma-mcp-server-v2-py/`](pharma-mcp-server-v2-py/README.md) | Hardened MCP Server (22 tools, 4 resources, `stdio` & JWT Streamable HTTP) |
 | [`pharma-ai-host-v2-py/`](pharma-ai-host-v2-py/README.md) | Hardened Gemini AI Host & Chat UI (SQLite threads, `temperature=0.0`, UUID redaction, mandatory `Source Information` + `Confidence`) |
 
 ---
