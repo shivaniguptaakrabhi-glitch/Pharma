@@ -47,10 +47,28 @@ _STRENGTH_UNIT_RE = re.compile(
     re.I,
 )
 _TOP_LEVEL_SEP_RE = re.compile(r"\s*\+\s*|\s*&\s*|\s+\band\b\s+|(?<!\d),\s*(?!\d)", re.I)
+_CHEM_PREFIX_COMMA_RE = re.compile(r"(?:^|[\s(])(?:alpha|beta|gamma|delta|dl|[dlnors]|\d+)$", re.I)
+_HAS_STRENGTH_HINT_RE = re.compile(
+    r"\d+(?:\.\d+)?\s*(?:mg|mcg|ug|µg|μg|gm|g|kg|ml|l|iu|%|w/v|w/w|v/v|milligrams?|micrograms?|grams?|cfu|spores)\b",
+    re.I,
+)
+
+
+def _should_split_sep(left_part: str, sep: str) -> bool:
+    s = sep.strip().lower()
+    if s in {"+", "&"}:
+        return True
+    if s == "and":
+        return bool(_HAS_STRENGTH_HINT_RE.search(left_part))
+    if s == ",":
+        if _CHEM_PREFIX_COMMA_RE.search(left_part.strip()):
+            return False
+        return bool(_HAS_STRENGTH_HINT_RE.search(left_part))
+    return True
 
 
 def _split_salt_parts(text: str) -> list[str]:
-    """Split combined salt composition strings outside parentheses on '+', '&', 'and', or non-numeric commas."""
+    """Split combined salt composition strings outside parentheses on '+', '&', or strength-qualified ',' / 'and'."""
     segments: list[str] = []
     depth = 0
     chunk_start = 0
@@ -74,12 +92,18 @@ def _split_salt_parts(text: str) -> list[str]:
         if in_parens:
             current += piece
             continue
-        subparts = _TOP_LEVEL_SEP_RE.split(piece)
-        current += subparts[0]
-        for nxt in subparts[1:]:
-            if current.strip():
-                segments.append(current.strip())
-            current = nxt
+        pos = 0
+        for m in _TOP_LEVEL_SEP_RE.finditer(piece):
+            before = piece[pos : m.start()]
+            candidate_left = (current + before).strip()
+            if _should_split_sep(candidate_left, m.group(0)):
+                if candidate_left:
+                    segments.append(candidate_left)
+                current = ""
+            else:
+                current += before + m.group(0)
+            pos = m.end()
+        current += piece[pos:]
     if current.strip():
         segments.append(current.strip())
     return segments or [text]

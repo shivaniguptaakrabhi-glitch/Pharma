@@ -62,12 +62,20 @@ def annotate_trust_metadata(item: dict[str, Any]) -> dict[str, Any]:
     if item.get("gtin_ean"):
         source_ids["gtin_ean"] = str(item["gtin_ean"])
 
+    if cw_method == "source_self_presentation":
+        mapping_scope = "source_catalogue_only"
+    elif cw_status in ("auto_approved", "approved") and item.get("abdm_generic_sctid"):
+        mapping_scope = "verified_crosswalk"
+    else:
+        mapping_scope = "unverified_crosswalk"
+
     enriched = dict(item)
     enriched["source_ids"] = source_ids
     enriched["trust_summary"] = {
         "confidence_score": confidence,
         "verification_status": cw_status or "unverified",
         "match_method": cw_method or item.get("match_reason") or "direct_record",
+        "mapping_scope": mapping_scope,
         "sources_agreeing": sources_agreeing,
         "snomed_active": None if snomed_active is None else bool(snomed_active),
         "terminology_warning": terminology_warning,

@@ -53,17 +53,14 @@ CREATE TRIGGER trg_tag_schema_migration_version
 -- Safe UUID parser & session context helpers (strictly fail-closed when unset or malformed).
 CREATE OR REPLACE FUNCTION gold.fn_try_uuid(p_val TEXT)
 RETURNS UUID
-LANGUAGE plpgsql
+LANGUAGE sql
 IMMUTABLE
 AS $$
-BEGIN
-    IF p_val IS NULL OR btrim(p_val) = '' THEN
-        RETURN NULL;
-    END IF;
-    RETURN p_val::uuid;
-EXCEPTION WHEN invalid_text_representation THEN
-    RETURN NULL;
-END;
+    SELECT CASE
+        WHEN p_val ~ '^\s*[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\s*$'
+        THEN btrim(p_val)::uuid
+        ELSE NULL
+    END;
 $$;
 
 CREATE OR REPLACE FUNCTION gold.fn_current_tenant_id()
@@ -342,12 +339,51 @@ AS $$
     );
 $$;
 
+CREATE OR REPLACE FUNCTION gold.fn_allowed_source_ids(
+    p_classification TEXT DEFAULT 'public_catalog'
+)
+RETURNS SETOF UUID
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog
+AS $$
+    SELECT DISTINCT s.source_id
+    FROM gold.tenants t
+    JOIN gold.tenant_memberships tm
+      ON tm.tenant_id = t.tenant_id
+    JOIN gold.sources s
+      ON TRUE
+    JOIN gold.source_policies sp
+      ON sp.source_id = s.source_id
+    JOIN gold.tenant_source_entitlements tse
+      ON tse.tenant_id = t.tenant_id
+     AND tse.source_id = s.source_id
+    WHERE t.tenant_id = gold.fn_current_tenant_id()
+      AND t.status = 'active'
+      AND tm.user_subject = gold.fn_current_user_subject()
+      AND tm.is_active = TRUE
+      AND p_classification IS NOT NULL
+      AND p_classification = ANY(tm.allowed_classifications)
+      AND s.is_active = TRUE
+      AND (s.visibility_scope <> 'tenant_private' OR s.owner_tenant_id = t.tenant_id)
+      AND (
+          (p_classification = 'public_catalog' AND sp.clinical_display_allowed = TRUE)
+          OR (p_classification IN ('commercial_licensed', 'restricted') AND sp.commercial_display_allowed = TRUE)
+      )
+      AND (sp.license_expires_at IS NULL OR sp.license_expires_at > NOW())
+      AND tse.is_allowed = TRUE
+      AND (tse.expires_at IS NULL OR tse.expires_at > NOW())
+      AND p_classification = ANY(tse.allowed_classifications);
+$$;
+
 REVOKE ALL ON FUNCTION gold.fn_try_uuid(TEXT) FROM PUBLIC;
 REVOKE ALL ON FUNCTION gold.fn_current_tenant_id() FROM PUBLIC;
 REVOKE ALL ON FUNCTION gold.fn_current_user_subject() FROM PUBLIC;
 REVOKE ALL ON FUNCTION gold.fn_has_active_tenant_session() FROM PUBLIC;
 REVOKE ALL ON FUNCTION gold.fn_is_tenant_admin() FROM PUBLIC;
 REVOKE ALL ON FUNCTION gold.fn_can_access_source(UUID, TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION gold.fn_allowed_source_ids(TEXT) FROM PUBLIC;
 
 GRANT EXECUTE ON FUNCTION gold.fn_try_uuid(TEXT) TO app_reader, hospital_app_writer, bronze_ingest, silver_transform, gold_publisher, platform_admin;
 GRANT EXECUTE ON FUNCTION gold.fn_current_tenant_id() TO app_reader, hospital_app_writer, bronze_ingest, silver_transform, gold_publisher, platform_admin;
@@ -355,6 +391,7 @@ GRANT EXECUTE ON FUNCTION gold.fn_current_user_subject() TO app_reader, hospital
 GRANT EXECUTE ON FUNCTION gold.fn_has_active_tenant_session() TO app_reader, hospital_app_writer, bronze_ingest, silver_transform, gold_publisher, platform_admin;
 GRANT EXECUTE ON FUNCTION gold.fn_is_tenant_admin() TO app_reader, hospital_app_writer, bronze_ingest, silver_transform, gold_publisher, platform_admin;
 GRANT EXECUTE ON FUNCTION gold.fn_can_access_source(UUID, TEXT) TO app_reader, hospital_app_writer, bronze_ingest, silver_transform, gold_publisher, platform_admin;
+GRANT EXECUTE ON FUNCTION gold.fn_allowed_source_ids(TEXT) TO app_reader, hospital_app_writer, bronze_ingest, silver_transform, gold_publisher, platform_admin;
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_global_source_medicine_records
     ON gold.source_medicine_records (source_id, external_record_id)

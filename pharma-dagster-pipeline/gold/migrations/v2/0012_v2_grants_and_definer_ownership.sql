@@ -121,6 +121,7 @@ BEGIN
         'fn_has_active_tenant_session()',
         'fn_is_tenant_admin()',
         'fn_can_access_source(uuid, text)',
+        'fn_allowed_source_ids(text)',
         'fn_validate_hospital_formulary_presentation()',
         'fn_guard_presentation_update_for_formulary()',
         'fn_validate_tenant_source_ownership()',

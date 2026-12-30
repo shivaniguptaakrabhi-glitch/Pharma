@@ -109,10 +109,10 @@ def test_hospital_silver_normalizes_and_validates() -> None:
 
 def test_gold_v2_migrations_and_matching_helpers() -> None:
     v2_files = [p.name for p in list_migration_files(version="v2")]
-    assert len(v2_files) == 8
+    assert len(v2_files) == 9
     assert v2_files[0].startswith("0005_")
-    assert v2_files[-1].startswith("0012_")
-    assert len(list_migration_files(version="all")) == 12
+    assert v2_files[-1].startswith("0013_")
+    assert len(list_migration_files(version="all")) == 13
 
     assert _base_substance("Paracetamol IP") == "paracetamol"
     assert _form_family("Oral Tablet") == "tablet"
@@ -183,6 +183,32 @@ def test_abdm_normalize_extracts_single_and_combo_strengths() -> None:
         substance_ids=[387517004, 387185008],
         route_ids=[26643006],
     )
+    assert ings2[0]["denominator_value"] == Decimal("5")
+    assert ings2[0]["denominator_unit"] == "ml"
+
+    # Implicit /1 ml concentration and spelled-out milligram/microgram units
+    _, ings3, _ = normalize_clinical_drug(
+        {"id": "5891000189108", "name": "Paracetamol 125 mg/ml oral solution"},
+        substance_names=["Paracetamol"],
+        substance_ids=[387517004],
+        route_ids=[26643006],
+    )
+    assert ings3[0]["strength_value"] == Decimal("125")
+    assert ings3[0]["strength_unit"] == "mg"
+    assert ings3[0]["denominator_value"] == Decimal("1")
+    assert ings3[0]["denominator_unit"] == "ml"
+    assert ings3[0]["strength_mg"] is None
+
+    _, ings4, _ = normalize_clinical_drug(
+        {"id": "5891000189109", "name": "Folic acid 500 microgram and Ascorbic acid 100 milligram tablet"},
+        substance_names=["Folic acid", "Ascorbic acid"],
+        substance_ids=[63718003, 43706004],
+        route_ids=[26643006],
+    )
+    assert ings4[0]["strength_value"] == Decimal("500")
+    assert ings4[0]["strength_unit"] == "mcg"
+    assert ings4[1]["strength_value"] == Decimal("100")
+    assert ings4[1]["strength_unit"] == "mg"
     assert drug2["salt_composition_display"] == "Acetaminophen (125 mg/5 mL) + Mefenamic acid (50 mg/5 mL)"
     assert ings2[0]["strength_value"] == Decimal("125")
     assert ings2[0]["denominator_value"] == Decimal("5")

@@ -18,8 +18,9 @@ _SCTID_RE = re.compile(r"^\d{6,18}$")
 _RELEASE_RE = re.compile(r"\b(DSR|ODT|SR|ER|XR|PR|CR|DR|EC|DT|MD|IR)\b", re.I)
 _STRENGTH_TOKEN_RE = re.compile(
     r"(\d[\d,]*(?:\.\d+)?)\s*"
-    r"(mg|mcg|ug|gm|g|kg|ml|l|iu|%|w/v|w/w|v/v|million\s+spores|billion\s+spores|spores|cfu)"
-    r"(?:\s*/\s*(\d+(?:\.\d+)?)\s*(ml|l|g|gm|mg))?",
+    r"(milligrams?|micrograms?|kilograms?|grams?|milliliters?|millilitres?|liters?|litres?|"
+    r"mg|mcg|ug|µg|μg|gm|g|kg|ml|l|iu|%|w/v|w/w|v/v|million\s+spores|billion\s+spores|spores|cfu)\b"
+    r"(?:\s*/\s*(\d+(?:\.\d+)?)?\s*(milliliters?|millilitres?|liters?|litres?|milligrams?|grams?|ml|l|g|gm|mg)\b)?",
     re.I,
 )
 
@@ -83,11 +84,11 @@ def _build_strength_dict(m: re.Match[str]) -> dict[str, Any]:
         return {"strength_raw": raw_str}
 
     unit_norm = normalize_strength_unit(unit_raw) or unit_raw
-    denom_val = Decimal(denom_val_str) if denom_val_str else None
     denom_unit = (normalize_strength_unit(denom_unit_raw) or denom_unit_raw) if denom_unit_raw else None
+    denom_val = Decimal(denom_val_str) if denom_val_str else (Decimal("1") if denom_unit else None)
 
-    # Ratio strengths (e.g. 100 mg / 5 ml) must keep strength_mg = NULL
-    strength_mg = None if denom_val is not None else compute_strength_mg(val, unit_norm)
+    # Ratio/concentration strengths (e.g. 125 mg/ml, 100 mg / 5 ml) must keep strength_mg = NULL
+    strength_mg = None if denom_unit is not None else compute_strength_mg(val, unit_norm)
     return {
         "strength_raw": raw_str,
         "strength_value": val,

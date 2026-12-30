@@ -323,7 +323,7 @@ CREATE TABLE IF NOT EXISTS gold.canonical_crosswalk (
     presentation_id UUID NULL
         REFERENCES gold.presentations (presentation_id) ON DELETE RESTRICT,
     match_method TEXT NOT NULL
-        CHECK (match_method IN ('built_in_sctid', 'deterministic_rule', 'intelligence_layer', 'manual_override')),
+        CHECK (match_method IN ('built_in_sctid', 'deterministic_rule', 'intelligence_layer', 'manual_override', 'source_self_presentation')),
     confidence_score NUMERIC(5, 4) NOT NULL DEFAULT 1.0000
         CHECK (confidence_score >= 0.0000 AND confidence_score <= 1.0000),
     verification_status TEXT NOT NULL DEFAULT 'pending_review'
