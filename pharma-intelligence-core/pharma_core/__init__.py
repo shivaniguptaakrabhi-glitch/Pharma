@@ -6,8 +6,10 @@ from pharma_core.audit import emit_core_audit_event
 from pharma_core.cache import (
     CacheResult,
     RedisCacheManager,
+    RedisCircuitBreaker,
     compute_entitlement_fingerprint,
     compute_safe_ttl,
+    get_shared_redis_circuit_breaker,
 )
 from pharma_core.clinical_rules import ClinicalRulesEngine
 from pharma_core.context import (
@@ -82,6 +84,7 @@ __all__ = [
     "RateLimitExceededError",
     "RateLimiter",
     "RedisCacheManager",
+    "RedisCircuitBreaker",
     "RelationshipIntelligenceEngine",
     "RequestContext",
     "Role",

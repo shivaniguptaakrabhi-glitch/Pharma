@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from fastapi.routing import APIRoute
 import uvicorn
 
-from app.cache import RedisCacheManager
+from app.cache import RedisCacheManager, RedisCircuitBreaker
 from app.config import AppConfig, create_pg_pool, create_redis_client, load_config
 from app.middleware import register_middleware_and_handlers
 from app.rate_limit import RateLimiter
@@ -72,6 +72,7 @@ def create_app(
         if resolved_cache is None or resolved_limiter is None:
             owned_redis = create_redis_client(cfg)
 
+        redis_breaker = RedisCircuitBreaker(cfg.redis_circuit_breaker_sec)
         if resolved_cache is None:
             resolved_cache = RedisCacheManager(
                 owned_redis,
@@ -79,6 +80,7 @@ def create_app(
                 default_ttl_sec=cfg.redis_default_ttl_sec,
                 auth_snapshot_ttl_sec=cfg.redis_auth_snapshot_ttl_sec,
                 negative_ttl_sec=cfg.redis_negative_ttl_sec,
+                circuit_breaker=redis_breaker,
             )
 
         if resolved_limiter is None:
@@ -87,6 +89,7 @@ def create_app(
                 cfg.rate_limit_window_ms,
                 redis_client=owned_redis,
                 key_prefix=cfg.redis_key_prefix,
+                circuit_breaker=redis_breaker,
             )
 
         resolved_abdm = abdm_client or AbdmHybridClient(cfg, resolved_cache)

@@ -150,6 +150,7 @@ class CoreConfig:
     snowstorm_timeout_sec: float = 4.0
     snowstorm_cache_ttl_sec: int = 3600
     snowstorm_allow_insecure_http: bool = False
+    redis_circuit_breaker_sec: float = 15.0
 
 
 def load_core_config(env: Mapping[str, str] | None = None) -> CoreConfig:
@@ -246,6 +247,9 @@ def load_core_config(env: Mapping[str, str] | None = None) -> CoreConfig:
         snowstorm_timeout_sec=parse_float(src.get("SNOWSTORM_TIMEOUT_SEC"), 4.0, 0.5, 30.0, "SNOWSTORM_TIMEOUT_SEC"),
         snowstorm_cache_ttl_sec=parse_int(src.get("SNOWSTORM_CACHE_TTL_SEC"), 3600, 10, 86400, "SNOWSTORM_CACHE_TTL_SEC"),
         snowstorm_allow_insecure_http=snowstorm_allow_insecure,
+        redis_circuit_breaker_sec=parse_float(
+            src.get("REDIS_CIRCUIT_BREAKER_SEC"), 15.0, 0.0, 300.0, "REDIS_CIRCUIT_BREAKER_SEC"
+        ),
     )
 
 
