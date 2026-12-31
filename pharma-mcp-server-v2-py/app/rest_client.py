@@ -50,7 +50,7 @@ class PharmaRestApiClient:
             timeout_sec = max(1.0, config.api_timeout_ms / 1000.0)
             self._client = httpx.AsyncClient(
                 base_url=f"{config.api_base_url.rstrip('/')}/",
-                timeout=httpx.Timeout(timeout_sec),
+                timeout=httpx.Timeout(timeout_sec, connect=min(5.0, timeout_sec)),
                 verify=_build_ssl_context(config),
                 trust_env=config.api_enable_proxy,
                 follow_redirects=False,
@@ -134,18 +134,22 @@ class PharmaRestApiClient:
                     json=dict(json_body) if json_body is not None else None,
                     headers=headers,
                 )
-            except httpx.TimeoutException as exc:
+            except (httpx.ReadTimeout, httpx.WriteTimeout) as exc:
+                raise UpstreamApiError(504, "gateway_timeout", "Upstream pharma API request timed out.") from exc
+            except httpx.PoolTimeout as exc:
+                raise UpstreamApiError(503, "upstream_pool_exhausted", "Upstream HTTP client connection pool exhausted.") from exc
+            except (httpx.ConnectTimeout, httpx.ConnectError) as exc:
                 last_exc = exc
                 if idx + 1 < attempts:
                     await asyncio.sleep(0.1)
                     continue
+                if isinstance(exc, httpx.ConnectTimeout):
+                    raise UpstreamApiError(504, "gateway_timeout", "Upstream pharma API connection timed out.") from exc
+                raise UpstreamApiError(503, "upstream_unavailable", "Unable to reach upstream pharma REST API.") from exc
+            except httpx.TimeoutException as exc:
                 raise UpstreamApiError(504, "gateway_timeout", "Upstream pharma API request timed out.") from exc
             except httpx.RequestError as exc:
-                last_exc = exc
-                if idx + 1 < attempts:
-                    await asyncio.sleep(0.1)
-                    continue
-                raise UpstreamApiError(503, "upstream_unavailable", "Unable to reach upstream pharma REST API.") from exc
+                raise UpstreamApiError(503, "upstream_unavailable", "Upstream pharma API transport error.") from exc
 
             if resp.status_code >= 500 and resp.status_code != 504 and idx + 1 < attempts:
                 await asyncio.sleep(0.1)

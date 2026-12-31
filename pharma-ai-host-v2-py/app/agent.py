@@ -86,11 +86,8 @@ def _collect_verified_source_ids(payload: Any, acc: dict[str, set[str]] | None =
                 if val and not _UUID_RE.fullmatch(str(val).strip()):
                     acc[bucket].add(str(val).strip())
             for list_key, bucket in (
-                ("tata_1mg_ids", "1mg"),
-                ("abdm_brand_sctids", "abdm"),
                 ("snomed_ingredient_sctids", "snomed"),
                 ("snomed_route_sctids", "snomed"),
-                ("hospital_local_drug_codes", "hospital"),
             ):
                 vals = sids.get(list_key)
                 if isinstance(vals, list):
@@ -142,7 +139,7 @@ def _enforce_grounding_and_provenance(
     ):
         vals = sorted(collected_ids.get(bucket, set()))
         if vals:
-            lines.append(f"- {label}: {', '.join(vals[:5])}")
+            lines.append(f"- {label}: {', '.join(vals[:10])}")
     if not lines:
         return cleaned
 

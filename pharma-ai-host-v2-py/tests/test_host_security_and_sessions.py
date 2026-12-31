@@ -153,3 +153,39 @@ def test_grounding_redacts_uuids_and_appends_source_information() -> None:
     assert "1mg:" not in partial_out
     assert "Hospital:" not in partial_out
     assert "Not listed" not in partial_out
+
+    # Do not pull sibling brand IDs (tata_1mg_ids / abdm_brand_sctids), and preserve exact IDs for 2 queried medicines
+    two_meds_payload = {
+        "resolved_medicines": [
+            {
+                "presentation_id": "11111111-1111-1111-1111-111111111111",
+                "source_ids": {
+                    "tata_1mg_id": "1mg_drug_1006564",
+                    "abdm_generic_sctid": "330116003",
+                    "tata_1mg_ids": ["1mg_drug_1006564", "1mg_sibling_other"],
+                    "abdm_brand_sctids": ["999000111222"],
+                    "snomed_dose_form_sctid": "421026006",
+                },
+            },
+            {
+                "presentation_id": "22222222-2222-2222-2222-222222222222",
+                "source_ids": {
+                    "tata_1mg_id": "1mg_drug_1030780",
+                    "abdm_generic_sctid": "1145424008",
+                    "tata_1mg_ids": ["1mg_drug_1030780", "1mg_pezith_other"],
+                    "abdm_brand_sctids": ["1050661000189101"],
+                    "snomed_ingredient_sctids": ["387531004"],
+                },
+            },
+        ]
+    }
+    two_acc = _collect_verified_source_ids(two_meds_payload)
+    two_out = _enforce_grounding_and_provenance("No pairwise interaction.", two_acc, traces)
+    assert "1mg_drug_1006564" in two_out
+    assert "1mg_drug_1030780" in two_out
+    assert "330116003" in two_out
+    assert "1145424008" in two_out
+    assert "1mg_sibling_other" not in two_out
+    assert "1mg_pezith_other" not in two_out
+    assert "999000111222" not in two_out
+    assert "1050661000189101" not in two_out

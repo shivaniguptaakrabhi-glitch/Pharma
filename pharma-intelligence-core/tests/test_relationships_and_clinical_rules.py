@@ -464,3 +464,54 @@ def test_fetch_rolled_up_provenance_uses_bounded_limit_10_batch() -> None:
     assert "ARRAY_AGG" not in rollup_sql
     assert rollup_params[0] == TENANT_A
 
+
+def test_enrich_payload_provenance_does_not_leak_sibling_brand_ids_onto_presentations() -> None:
+    """Presentation items inherit generic/SNOMED IDs only, never sibling brand 1mg/ABDM/hospital IDs."""
+    from pharma_core.cache import RedisCacheManager
+    from pharma_core.context import RequestContext, load_core_config
+    from pharma_core.engine import MedicineIntelligenceEngine
+
+    class _FakeRepo:
+        def fetch_rolled_up_provenance(self, **_kwargs):
+            return {
+                "by_clinical_drug": {
+                    "aaaaaaaa-1111-1111-1111-111111111111": {
+                        "abdm_generic_sctid": "1145424008",
+                        "snomed_dose_form_sctid": "421026006",
+                        "snomed_ingredient_sctids": ["387531004"],
+                        "snomed_route_sctids": ["26643006"],
+                        "abdm_brand_sctid": "1050661000189101",
+                        "abdm_brand_sctids": ["1050661000189101", "1319251000189100"],
+                        "tata_1mg_id": "1mg_drug_470248",
+                        "tata_1mg_ids": ["1mg_drug_1030780", "1mg_drug_470248"],
+                        "hospital_local_drug_code": "HOSP-OTHER",
+                        "hospital_local_drug_codes": ["HOSP-OTHER"],
+                    }
+                },
+                "pres_to_cd": {},
+            }
+
+    cfg = load_core_config({"AUTH_REQUIRED": "false", "REDIS_ENABLED": "false"})
+    engine = MedicineIntelligenceEngine(_FakeRepo(), RedisCacheManager(None), config=cfg)  # type: ignore[arg-type]
+    ctx = RequestContext(tenant_id=TENANT_A, user_subject=USER_A)
+    payload = {
+        "items": [
+            {
+                "presentation_id": "56df7009-c808-5f99-ad27-ba587eb7ed08",
+                "clinical_drug_id": "aaaaaaaa-1111-1111-1111-111111111111",
+                "source_ids": {"tata_1mg_id": "1mg_drug_1030780", "abdm_generic_sctid": "1145424008"},
+            }
+        ]
+    }
+    enriched = engine._enrich_payload_provenance(ctx, payload)
+    sids = enriched["items"][0]["source_ids"]
+    assert sids["tata_1mg_id"] == "1mg_drug_1030780"
+    assert sids["abdm_generic_sctid"] == "1145424008"
+    assert sids["snomed_ingredient_sctids"] == ["387531004"]
+    assert "abdm_brand_sctid" not in sids
+    assert "abdm_brand_sctids" not in sids
+    assert "tata_1mg_ids" not in sids
+    assert "hospital_local_drug_code" not in sids
+    assert "hospital_local_drug_codes" not in sids
+
+

@@ -166,18 +166,38 @@ class MedicineIntelligenceEngine:
                 extra = by_cd.get(cid) if cid else None
                 if isinstance(extra, dict) and extra:
                     existing = dict(updated.get("source_ids") or {}) if isinstance(updated.get("source_ids"), dict) else {}
+                    # Presentation items keep only their own product/brand provenance (tata_1mg_id, own abdm_brand_sctid,
+                    # own hospital_local_drug_code) and inherit only shared generic/SNOMED terminology identifiers.
+                    allowed_keys = (
+                        {"abdm_generic_sctid", "snomed_dose_form_sctid", "snomed_ingredient_sctids", "snomed_route_sctids"}
+                        if pid
+                        else {k for k in extra.keys() if k != "abdm_brand_sctid"}
+                    )
                     for k, v in extra.items():
+                        if k not in allowed_keys:
+                            continue
                         if isinstance(v, list):
                             cur_list = list(existing.get(k) or []) if isinstance(existing.get(k), list) else []
                             merged_list = sorted({str(x) for x in [*cur_list, *v] if x})[:10]
                             if merged_list:
                                 existing[k] = merged_list
-                                if k in agg_lists:
-                                    agg_lists[k].update(merged_list)
                         elif v is not None:
                             existing.setdefault(k, v)
-                            if k in {"abdm_generic_sctid", "abdm_brand_sctid", "tata_1mg_id", "snomed_dose_form_sctid", "hospital_local_drug_code"}:
-                                agg_scalars.setdefault(k, str(v))
+                    for sk in ("abdm_generic_sctid", "abdm_brand_sctid", "tata_1mg_id", "snomed_dose_form_sctid", "hospital_local_drug_code"):
+                        sv = existing.get(sk)
+                        if sv:
+                            agg_scalars.setdefault(sk, str(sv))
+                            list_key = {
+                                "abdm_brand_sctid": "abdm_brand_sctids",
+                                "tata_1mg_id": "tata_1mg_ids",
+                                "hospital_local_drug_code": "hospital_local_drug_codes",
+                            }.get(sk)
+                            if list_key:
+                                agg_lists[list_key].add(str(sv))
+                    for lk in ("abdm_brand_sctids", "tata_1mg_ids", "snomed_ingredient_sctids", "snomed_route_sctids", "hospital_local_drug_codes"):
+                        lv = existing.get(lk)
+                        if isinstance(lv, list):
+                            agg_lists[lk].update(str(x) for x in lv if x)
                     updated["source_ids"] = existing
                 return updated
             if isinstance(node, list):

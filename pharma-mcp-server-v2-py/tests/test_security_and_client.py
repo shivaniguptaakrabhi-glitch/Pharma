@@ -339,3 +339,108 @@ def test_jwt_cache_key_includes_scopes_and_source_prompt_renders() -> None:
     c2 = jwt.decode(t2, secret, algorithms=["HS256"], audience=cfg.api_jwt_audience, issuer=cfg.api_jwt_issuer)
     assert c1["scopes"] == ["pharma:read"]
     assert c2["scopes"] == ["pharma:read", "pharma:write"]
+
+
+@pytest.mark.anyio
+async def test_rest_client_timeout_and_granular_retry_policy() -> None:
+    base_env = {
+        "PHARMA_API_BASE_URL": "http://127.0.0.1:8000/v1",
+        "PHARMA_API_AUTH_MODE": "api_key",
+        "PHARMA_API_KEY": "test-api-key",
+        "PHARMA_API_TENANT_ID": "11111111-1111-1111-1111-111111111111",
+        "PHARMA_API_TIMEOUT_MS": "15000",
+        "PHARMA_API_RETRY_ATTEMPTS": "1",
+    }
+
+    # 1. Verify connect timeout cap while keeping overall 15s timeout
+    default_client = PharmaRestApiClient(load_config(base_env))
+    try:
+        assert default_client._client.timeout == httpx.Timeout(15.0, connect=5.0)
+    finally:
+        await default_client.aclose()
+
+    short_client = PharmaRestApiClient(load_config({**base_env, "PHARMA_API_TIMEOUT_MS": "2000"}))
+    try:
+        assert short_client._client.timeout == httpx.Timeout(2.0, connect=2.0)
+    finally:
+        await short_client.aclose()
+
+    cfg = load_config(base_env)
+
+    # 2. Exceptions/responses that must NEVER retry on GET
+    no_retry_cases = [
+        (httpx.ReadTimeout("read timed out"), 504, "gateway_timeout"),
+        (httpx.WriteTimeout("write timed out"), 504, "gateway_timeout"),
+        (httpx.PoolTimeout("pool exhausted"), 503, "upstream_pool_exhausted"),
+        (httpx.ReadError("socket reset mid-read"), 503, "upstream_unavailable"),
+        (httpx.WriteError("socket reset mid-write"), 503, "upstream_unavailable"),
+    ]
+    for exc_obj, expected_status, expected_code in no_retry_cases:
+        calls = 0
+
+        def _fail_once(request: httpx.Request, *, _exc: Exception = exc_obj) -> httpx.Response:
+            nonlocal calls
+            calls += 1
+            raise _exc
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_fail_once)) as hc:
+            client = PharmaRestApiClient(cfg, http_client=hc)
+            with pytest.raises(UpstreamApiError) as err:
+                await client.request_json("GET", "/medicines/search", params={"q": "Dolo"})
+            assert calls == 1, f"{type(exc_obj).__name__} should not be retried"
+            assert err.value.status_code == expected_status
+            assert err.value.error_code == expected_code
+
+    # HTTP 504 must NOT retry
+    calls_504 = 0
+
+    def _http_504(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls_504
+        calls_504 += 1
+        return httpx.Response(504, json={"error": {"code": "gateway_timeout", "message": "Timed out"}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_http_504)) as hc:
+        client = PharmaRestApiClient(cfg, http_client=hc)
+        with pytest.raises(UpstreamApiError) as err504:
+            await client.request_json("GET", "/medicines/search", params={"q": "Dolo"})
+        assert calls_504 == 1
+        assert err504.value.status_code == 504
+
+    # 3. ConnectTimeout / ConnectError / HTTP 503 SHOULD retry once on GET and recover
+    for retry_trigger in (
+        httpx.ConnectTimeout("connect timed out"),
+        httpx.ConnectError("connection refused"),
+        httpx.Response(503, json={"error": {"code": "service_unavailable", "message": "Busy"}}),
+    ):
+        attempts_seen = 0
+
+        def _recover_on_second(request: httpx.Request, *, _trig=retry_trigger) -> httpx.Response:
+            nonlocal attempts_seen
+            attempts_seen += 1
+            if attempts_seen == 1:
+                if isinstance(_trig, Exception):
+                    raise _trig
+                return _trig
+            return httpx.Response(200, json={"items": [{"ok": True}]})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_recover_on_second)) as hc:
+            client = PharmaRestApiClient(cfg, http_client=hc)
+            res = await client.request_json("GET", "/medicines/search", params={"q": "Dolo"})
+            assert attempts_seen == 2
+            assert res == {"items": [{"ok": True}]}
+
+    # 4. POST must never retry even on ConnectTimeout
+    post_calls = 0
+
+    def _post_connect_timeout(_request: httpx.Request) -> httpx.Response:
+        nonlocal post_calls
+        post_calls += 1
+        raise httpx.ConnectTimeout("connect timed out")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_post_connect_timeout)) as hc:
+        client = PharmaRestApiClient(cfg, http_client=hc)
+        with pytest.raises(UpstreamApiError) as post_err:
+            await client.request_json("POST", "/clinical/check-regimen", json_body={"items": []})
+        assert post_calls == 1
+        assert post_err.value.status_code == 504
+        assert post_err.value.error_code == "gateway_timeout"
