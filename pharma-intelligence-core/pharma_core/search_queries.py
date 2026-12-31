@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from decimal import Decimal
+import re
 from typing import Any, Literal, Sequence
 
 from pharma_core.errors import NotFoundError
@@ -14,6 +15,27 @@ from pharma_core.normalization import (
     parse_search_query,
     parse_uuid_or_none,
 )
+
+
+def _format_decimal_plain(val: Decimal) -> str:
+    norm = val.normalize()
+    s = format(norm, "f")
+    if "." in s:
+        s = s.rstrip("0").rstrip(".")
+    return s or "0"
+
+
+def _strength_mg_text_regex(s_mg: Decimal) -> str:
+    """Build a POSIX case-insensitive regex matching equivalent mg/g/mcg strengths in drug text."""
+    mg_str = re.escape(_format_decimal_plain(s_mg))
+    alts = [rf"{mg_str}(?:\.0+)?\s*(?:mg|milligrams?)"]
+    if s_mg >= Decimal("1000") or (s_mg % Decimal("100")) == 0:
+        g_str = re.escape(_format_decimal_plain(s_mg / Decimal("1000")))
+        alts.append(rf"{g_str}(?:\.0+)?\s*(?:g|gms?|grams?)")
+    if Decimal("0") < s_mg < Decimal("1"):
+        mcg_str = re.escape(_format_decimal_plain(s_mg * Decimal("1000")))
+        alts.append(rf"{mcg_str}(?:\.0+)?\s*(?:mcg|ug|µg|μg)")
+    return rf"(^|[^0-9.])(?:{'|'.join(alts)})(?:$|[^a-z])"
 
 
 def _normalize_sources(sources: Sequence[str] | None) -> list[str]:
@@ -78,21 +100,44 @@ class SearchQueriesMixin:
 
         req_strengths = list(parsed.strengths_mg) if parsed.strengths_mg else ([parsed.strength_mg] if parsed.strength_mg is not None else [])
         for s_mg in req_strengths:
+            strength_rx = _strength_mg_text_regex(s_mg)
             filters.append(
-                f"""EXISTS (
-                    SELECT 1 FROM {self.g}.clinical_drug_ingredients cdi_s
-                    WHERE cdi_s.clinical_drug_id = am.clinical_drug_id
-                      AND cdi_s.strength_mg IS NOT NULL
-                      AND ABS(cdi_s.strength_mg - %s) <= GREATEST(0.01, %s * 0.01)
+                f"""(
+                    EXISTS (
+                        SELECT 1 FROM {self.g}.clinical_drug_ingredients cdi_s
+                        WHERE cdi_s.clinical_drug_id = am.clinical_drug_id
+                          AND cdi_s.strength_mg IS NOT NULL
+                          AND ABS(cdi_s.strength_mg - %s) <= GREATEST(0.01, %s * 0.01)
+                    )
+                    OR (
+                        NOT EXISTS (
+                            SELECT 1 FROM {self.g}.clinical_drug_ingredients cdi_has
+                            WHERE cdi_has.clinical_drug_id = am.clinical_drug_id
+                              AND cdi_has.strength_mg IS NOT NULL
+                        )
+                        AND (
+                            COALESCE(am.presentation_name, '')
+                            || ' ' || COALESCE(am.canonical_name, '')
+                            || ' ' || COALESCE(am.salt_composition_display, '')
+                            || ' ' || COALESCE(am.hospital_local_name, '')
+                        ) ~* %s
+                    )
                 )"""
             )
-            params.extend([s_mg, s_mg])
+            params.extend([s_mg, s_mg, strength_rx])
         if len(req_strengths) >= 2:
             filters.append(
-                f"""EXISTS (
-                    SELECT 1 FROM {self.g}.clinical_drugs cd_cnt
-                    WHERE cd_cnt.clinical_drug_id = am.clinical_drug_id
-                      AND cd_cnt.ingredient_count >= %s
+                f"""(
+                    EXISTS (
+                        SELECT 1 FROM {self.g}.clinical_drugs cd_cnt
+                        WHERE cd_cnt.clinical_drug_id = am.clinical_drug_id
+                          AND cd_cnt.ingredient_count >= %s
+                    )
+                    OR NOT EXISTS (
+                        SELECT 1 FROM {self.g}.clinical_drug_ingredients cdi_has2
+                        WHERE cdi_has2.clinical_drug_id = am.clinical_drug_id
+                          AND cdi_has2.strength_mg IS NOT NULL
+                    )
                 )"""
             )
             params.append(len(req_strengths))

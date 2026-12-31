@@ -11,6 +11,7 @@ from pharma_core.cache import RedisCacheManager
 from pharma_core.context import RequestContext, load_core_config
 from pharma_core.engine import MedicineIntelligenceEngine
 from pharma_core.normalization import parse_search_query, string_similarity, to_mg
+from pharma_core.search_queries import _strength_mg_text_regex
 from tests.fakes import FakeRedis, TENANT_A, USER_A
 
 
@@ -56,6 +57,18 @@ def test_query_normalization_and_similarity() -> None:
 
     assert to_mg("250", "mcg") == Decimal("0.250")
     assert string_similarity("Paracetamol", "Paracetmol") > 0.45
+
+    import re
+    rx500 = re.compile(_strength_mg_text_regex(Decimal("500.0")), re.IGNORECASE)
+    assert rx500.search("Azelense 500mg Tablet")
+    assert rx500.search("Azithromycin 0.5 g Oral Tablet")
+    assert not rx500.search("Ceftriaxone 1500mg Injection")
+    assert not rx500.search("Azelense 250mg Tablet")
+
+    rx_mcg = re.compile(_strength_mg_text_regex(Decimal("0.500")), re.IGNORECASE)
+    assert rx_mcg.search("Levothyroxine 500 mcg Tablet")
+    assert rx_mcg.search("Digoxin 0.5 mg Tablet")
+    assert not rx_mcg.search("Levothyroxine 50 mcg Tablet")
 
 
 def test_abdm_hybrid_oauth_token_cache_and_fallback() -> None:
